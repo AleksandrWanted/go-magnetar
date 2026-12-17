@@ -12,8 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
+	"github.com/wmentor/go-magnetar/internal/mask"
 	"github.com/wmentor/go-magnetar/internal/plugin"
+	"github.com/wmentor/go-magnetar/internal/plugin/testdata"
 	"github.com/wmentor/go-magnetar/internal/printer"
 	"github.com/wmentor/go-magnetar/internal/tools"
 )
@@ -27,6 +28,8 @@ type mockPrinter struct {
 func (m *mockPrinter) ToolCall(typeIcon string, message string, params ...any) {
 	m.calls = append(m.calls, message)
 }
+
+func (m *mockPrinter) SetActivity(name string) {}
 
 // mockHub is a mock implementation of the Hub interface.
 type mockHub struct {
@@ -76,11 +79,12 @@ profiles:
 	// Create a mock printer
 	mockPrt := &mockPrinter{}
 
-	// Create a mock tool store
-	toolStore := tools.NewStore()
+	// Create a mock tool store with mask service
+	maskService := mask.NewService(cfg)
+	toolStore := tools.NewStore(maskService)
 
 	// Create a mock requester factory
-	requesterFactory := requester.NewFactory()
+	requesterFactory := testdata.NewClientFactory(t)
 
 	// Create the plugin state with all dependencies
 	state := &plugin.State{
@@ -135,11 +139,12 @@ profiles:
 	// Create a mock printer
 	mockPrt := &mockPrinter{}
 
-	// Create a mock tool store
-	toolStore := tools.NewStore()
+	// Create a mock tool store with mask service
+	maskService := mask.NewService(cfg)
+	toolStore := tools.NewStore(maskService)
 
 	// Create a mock requester factory
-	requesterFactory := requester.NewFactory()
+	requesterFactory := testdata.NewClientFactory(t)
 
 	// Create the plugin state
 	state := &plugin.State{
@@ -197,11 +202,12 @@ profiles:
 	// Create a mock printer
 	mockPrt := &mockPrinter{}
 
-	// Create a mock tool store
-	toolStore := tools.NewStore()
+	// Create a mock tool store with mask service
+	maskService := mask.NewService(cfg)
+	toolStore := tools.NewStore(maskService)
 
 	// Create a mock requester factory
-	requesterFactory := requester.NewFactory()
+	requesterFactory := testdata.NewClientFactory(t)
 
 	// Create the plugin state
 	state := &plugin.State{
@@ -250,11 +256,12 @@ profiles:
 	// Create a mock printer
 	mockPrt := &mockPrinter{}
 
-	// Create a mock tool store
-	toolStore := tools.NewStore()
+	// Create a mock tool store with mask service
+	maskService := mask.NewService(cfg)
+	toolStore := tools.NewStore(maskService)
 
 	// Create a mock requester factory
-	requesterFactory := requester.NewFactory()
+	requesterFactory := testdata.NewClientFactory(t)
 
 	// Create the plugin state
 	state := &plugin.State{
@@ -312,11 +319,12 @@ profiles:
 	// Create a mock printer
 	mockPrt := &mockPrinter{}
 
-	// Create a mock tool store
-	toolStore := tools.NewStore()
+	// Create a mock tool store with mask service
+	maskService := mask.NewService(cfg)
+	toolStore := tools.NewStore(maskService)
 
 	// Create a mock requester factory
-	requesterFactory := requester.NewFactory()
+	requesterFactory := testdata.NewClientFactory(t)
 
 	// Create the plugin state
 	state := &plugin.State{

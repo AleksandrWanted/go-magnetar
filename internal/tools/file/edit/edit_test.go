@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sergi/go-diff/diffmatchpatch"
-
 	"github.com/wmentor/go-magnetar/internal/config"
 	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
@@ -50,6 +48,10 @@ func (p *testPrinter) EmptyLine() {
 	// Not needed for these tests
 }
 
+func (p *testPrinter) SetActivity(name string) {
+	// Not needed for these tests
+}
+
 func (p *testPrinter) ToolEmptyLine() {
 	// Not needed for these tests
 }
@@ -65,6 +67,10 @@ func (p *testPrinter) Ask(question string) string {
 
 func (p *testPrinter) PrintRaw(msg string) {
 	p.output.WriteString(msg)
+}
+
+func (p *testPrinter) StreamOutput(label string, data string) {
+	// Not needed for these tests
 }
 
 func TestOutputDiff_BasicFunctionality(t *testing.T) {
@@ -134,7 +140,7 @@ func TestFileEditSingleOccurrence(t *testing.T) {
 
 	responseStore := response.New(plugin.DefaultResponseStoreSize)
 	tp := &testPrinter{output: &bytes.Buffer{}}
-	g := NewTool(cfg, tp, nil, rootFS, &plugin.State{Config: cfg, ReadOnly: false, ResponseStore: responseStore})
+	g := NewTool(cfg, tp, &plugin.State{Config: cfg, ReadOnly: false, ResponseStore: responseStore, Root: rootFS})
 
 	// Create a test file with single occurrence
 	testFile := "test.txt"
@@ -196,7 +202,7 @@ func TestFileEditMultipleOccurrences(t *testing.T) {
 
 	responseStore := response.New(plugin.DefaultResponseStoreSize)
 	tp := &testPrinter{output: &bytes.Buffer{}}
-	g := NewTool(cfg, tp, nil, rootFS, &plugin.State{Config: cfg, ReadOnly: false, ResponseStore: responseStore})
+	g := NewTool(cfg, tp, &plugin.State{Config: cfg, ReadOnly: false, ResponseStore: responseStore, Root: rootFS})
 
 	// Create a test file with multiple occurrences
 	testFile := "test.txt"
@@ -250,7 +256,7 @@ func TestFileEditNotFound(t *testing.T) {
 
 	responseStore := response.New(plugin.DefaultResponseStoreSize)
 	tp := &testPrinter{output: &bytes.Buffer{}}
-	g := NewTool(cfg, tp, nil, rootFS, &plugin.State{Config: cfg, ReadOnly: false, ResponseStore: responseStore})
+	g := NewTool(cfg, tp, &plugin.State{Config: cfg, ReadOnly: false, ResponseStore: responseStore, Root: rootFS})
 
 	// Create a test file
 	testFile := "test.txt"
@@ -303,7 +309,7 @@ func TestFileEditReadonlyMode(t *testing.T) {
 
 	responseStore := response.New(plugin.DefaultResponseStoreSize)
 	tp := &testPrinter{output: &bytes.Buffer{}}
-	g := NewTool(cfg, tp, nil, rootFS, &plugin.State{Config: cfg, ReadOnly: true, ResponseStore: responseStore})
+	g := NewTool(cfg, tp, &plugin.State{Config: cfg, ReadOnly: true, ResponseStore: responseStore, Root: rootFS})
 
 	// Create a test file
 	testFile := "test.txt"
@@ -353,7 +359,7 @@ func TestFileEditCodecFormats(t *testing.T) {
 
 			responseStore := response.New(plugin.DefaultResponseStoreSize)
 			tp := &testPrinter{output: &bytes.Buffer{}}
-			g := NewTool(cfg, tp, nil, rootFS, &plugin.State{Config: cfg, ReadOnly: false, ResponseStore: responseStore})
+			g := NewTool(cfg, tp, &plugin.State{Config: cfg, ReadOnly: false, ResponseStore: responseStore, Root: rootFS})
 
 			fname := "testfile" + ext
 			if err := rootFS.WriteFile(fname, []byte("some content"), 0o644); err != nil {
@@ -377,7 +383,6 @@ func TestFileEditCodecFormats(t *testing.T) {
 
 // Helper function for tests (copied from edit.go)
 func outputDiff(p printer.Printer, oldText string, newText string) {
-	dmp := diffmatchpatch.New()
-	diffs := dmp.DiffMain(oldText, newText, false)
-	p.PrintRaw(dmp.DiffPrettyText(diffs))
+	lines := computeDiff(oldText, newText)
+	p.PrintRaw(formatDiff(lines))
 }

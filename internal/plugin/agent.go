@@ -18,13 +18,19 @@ type Agent struct {
 	Profile        string
 	AvailableTools []string
 	Disable        bool
-	Subagents      []string
+	LoadContext    bool
+	Temperature    *float64
 }
 
 // Copy creates a deep copy of the Agent.
 func (a *Agent) Copy() *Agent {
 	if a == nil {
 		return nil
+	}
+
+	var temperature *float64
+	if a.Temperature != nil {
+		temperature = new(*a.Temperature)
 	}
 
 	return &Agent{
@@ -34,12 +40,12 @@ func (a *Agent) Copy() *Agent {
 		Profile:        a.Profile,
 		AvailableTools: slices.Clone(a.AvailableTools),
 		Disable:        a.Disable,
-		Subagents:      slices.Clone(a.Subagents),
+		LoadContext:    a.LoadContext,
+		Temperature:    temperature,
 	}
 }
 
 type AgentStore interface {
 	Get(agentName string) (*Agent, error)
 	List() []*Agent
-	Filter(agents []string) (AgentStore, error)
 }

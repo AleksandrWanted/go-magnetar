@@ -1,4 +1,113 @@
 guard:
-  enable: false  # disable guard agent for exec commands (default: false)
-  ask: false  # ask user for confirmation when guard blocks a command (default: false)
-  allow: ["ls", "pwd"]  # list of trusted utilities that are safe to execute (e.g., ["ls", "pwd"])
+  enable: true  # enable security guards (default: true)
+  
+  # Command execution rules (ExecGuard)
+  # Key: command pattern (* wildcard supported)
+  # Value: access mode
+  #   - "ro"   : read-only command, allowed in any mode
+  #   - "rw"   : read-write command, allowed only in normal mode (not in ReadOnly)
+  #   - "ask"  : ask user for confirmation (in TUI mode; forbidden otherwise)
+  #   - "deny" : always forbidden
+  # If empty or not set, no restrictions are applied.
+  # Commands not matching any rule are treated as "ask" mode.
+  # More specific (longer) patterns take priority over shorter ones.
+  exec:
+    # Safe read-only commands
+    "ls *": "ro"
+    "pwd": "ro"
+    "cat *": "ro"
+    "head *": "ro"
+    "tail *": "ro"
+    "grep *": "ro"
+    "rg *": "ro"
+    "file *": "ro"
+    "find *": "ro"
+    "hexdump *": "ro"
+    "wc *": "ro"
+    "echo *": "ro"
+    "which *": "ro"
+    "whoami": "ro"
+    "date": "ro"
+    "golangci-lint *": "ro"
+    "govulncheck *": "ro"
+    "gosec *": "ro"
+    "cd *": "ro"
+    "uuidgen *": "ro"
+    "cut *": "ro"
+    "sort *": "ro"
+    "git show *": "ro"
+    "git status *": "ro"
+    "git diff *": "ro"
+    "diff *": "ro"
+    "md5sum *": "ro"
+    "sha256sum *": "ro"
+    "git log *": "ro"
+    "git shortlog *": "ro"
+    "xargs *": "ro"
+    "where *": "ro"
+    "whereis *": "ro"
+    "jq *": "ro"
+    "yq *": "ro"
+    "awk *": "ro"
+    "sleep *": "ro"
+
+    # Safe rw mode command
+    "command -v *": "rw"
+    "command -V *": "rw"
+    "go *": "rw"
+    "make": "rw"
+    "make *": "rw"
+    "gci *": "rw"
+    "gofumpt": "rw"
+    "gofumpt *": "rw"
+    "gofmt": "rw"
+    "gofmt *": "rw"
+    "touch *": "rw"
+    "mkdir *": "rw"
+    "sed *": "rw"
+    "mockery *": "rw"
+    "uniq *": "rw"
+    "xxd *": "rw"
+    
+    # Dangerous commands - always deny
+    "su *": "deny"
+    "sudo *": "deny"
+    "rm -rf *": "deny"
+    "mkfs *": "deny"
+    "dd *": "deny"
+    "fdisk *": "deny"
+    "chmod *": "deny"
+    "chown *": "deny"
+    "ssh *": "deny"
+    "kill *": "deny"
+    "killall *": "deny"
+    "pkill *": "deny"
+    "reboot *": "deny"
+    "restart *": "deny"
+    "shutdown *": "deny"
+    "git reset *": "deny"
+    "git clean *": "deny"
+    "git push *": "deny"
+    "git pull *": "deny"
+    "git cherry-pick *": "deny"
+    
+    # Git operations - ask for confirmation
+    "git *": "ask"
+    
+    # File modifications - ask for confirmation
+    "rm *": "ask"
+    "mv *": "ask"
+    "cp *": "ask"
+
+  # Directory access rules (FileGuard)
+  # Key: directory path
+  # Value: access mode
+  #   - "rw"   : read and write access allowed
+  #   - "ro"   : read-only access allowed
+  #   - "deny" : all access denied
+  # More specific (longer) paths take priority over shorter ones
+  directories:
+    "/tmp": "rw"
+    "~": "ro"
+    "~/.ssh": "deny"
+    ".": "rw"

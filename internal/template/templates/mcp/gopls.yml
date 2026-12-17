@@ -1,0 +1,6 @@
+mcp:
+  name: gopls
+  enable: false
+  type: stdio
+  command: ["gopls", "mcp"]
+  debug: false

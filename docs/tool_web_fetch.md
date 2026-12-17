@@ -41,9 +41,11 @@ Detects JIRA URLs and fetches via API:
 
 ### 4. GitLab Merge Requests
 Fetches GitLab merge requests via API:
-- URL pattern: `https://gitlab.com/namespace/project/-/merge_requests/123`
-- Returns MR details, author, branches, labels, description
-- Includes file changes with diffs
+- URL pattern (single MR): `https://gitlab.com/namespace/project/-/merge_requests/123`
+- URL pattern (list of MRs): `https://gitlab.com/namespace/project/-/merge_requests`
+- Returns MR details, author, branches, labels, description for single MR
+- For list of MRs: returns list of opened MRs with number, URL, author, title, description, creation date
+- Includes file changes with diffs (single MR only)
 
 ### 5. GitHub Repositories
 Fetches repository information:
@@ -70,12 +72,17 @@ Fetches milestone with associated issues:
 - URL pattern: `https://github.com/owner/repo/milestone/123`
 - Returns milestone details, open/closed issue counts, list of issues
 
-### 10. GitHub Security Advisories
-Fetches repository security advisories:
-- URL patterns: `https://github.com/owner/repo/security/advisories`, `https://github.com/owner/repo/advisories/GHSA-xxxx`
-- Returns advisory details, CVE IDs, severity, affected packages
+### 10. GitHub Pull Requests List
+Fetches list of open pull requests sorted by creation date (newest first):
+- URL pattern: `https://github.com/owner/repo/pulls`
+- Returns PR list with PR number (linked as `#N`), title, author, and creation date
 
-### 11. GitHub Releases
+### 11. GitHub Issues List
+Fetches list of open issues sorted by creation date (newest first):
+- URL pattern: `https://github.com/owner/repo/issues`
+- Returns issues list with issue number (linked as `#N`), title, author, and creation date
+
+### 12. GitHub Releases
 Fetches release information by tag:
 - URL pattern: `https://github.com/owner/repo/releases/tag/v1.6.0`
 - Returns release details, author, publish date, changelog, and assets (downloads, sizes, download URLs)
@@ -138,6 +145,11 @@ web_fetch("https://jira.example.com/browse/PROJECT-123")
 web_fetch("https://gitlab.com/group/project/-/merge_requests/456")
 ```
 
+### Fetch a list of GitLab merge requests
+```go
+web_fetch("https://gitlab.com/group/project/-/merge_requests")
+```
+
 ### Fetch a GitHub repository
 ```go
 web_fetch("https://github.com/golang/go")
@@ -158,6 +170,16 @@ web_fetch("https://github.com/golang/go/milestone/123")
 web_fetch("https://github.com/wmentor/go-magnetar/releases/tag/v1.6.0")
 ```
 
+### Fetch a GitHub pull requests list
+```go
+web_fetch("https://github.com/wmentor/go-magnetar/pulls")
+```
+
+### Fetch a GitHub issues list
+```go
+web_fetch("https://github.com/wmentor/go-magnetar/issues")
+```
+
 ### Fetch an RSS feed
 ```go
 web_fetch("https://example.com/feed.xml")
@@ -170,13 +192,13 @@ web_fetch("https://example.com/feed.xml")
   "type": "function",
   "function": {
     "name": "web_fetch",
-    "description": "Fetch a web page and return clean Markdown content. Supports Confluence pages, JIRA issues, GitLab merge requests, and GitHub repositories, issues, milestones, and releases.",
+    "description": "Fetch a web page and return clean Markdown content. Supports Confluence pages, JIRA issues, GitLab merge requests, and GitHub repositories, issues, milestones, pull requests lists, and releases. Can fetch either a single merge request or a list of merge requests (returns opened MRs).",
     "parameters": {
       "type": "object",
       "properties": {
         "url": {
           "type": "string",
-          "description": "URL of the web page, Confluence page, JIRA issue, GitLab merge request, GitHub repository, or GitHub release to fetch"
+          "description": "URL of the web page, Confluence page, JIRA issue, GitLab merge request, GitHub repository, pull requests list, issues list, or GitHub release to fetch"
         }
       },
       "required": ["url"]

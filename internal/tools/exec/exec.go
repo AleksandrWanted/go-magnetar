@@ -7,14 +7,13 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/wmentor/go-magnetar/internal/agent/guard"
-	"github.com/wmentor/go-magnetar/internal/command/interceptor"
 	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
 	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
+	"github.com/wmentor/go-magnetar/internal/security"
 	"github.com/wmentor/go-magnetar/internal/tools"
 )
 
@@ -54,26 +53,44 @@ func (w *fixedSizeWriter) Truncated() bool {
 	return w.full
 }
 
-type Tool struct {
-	cfg           *config.Config
-	printer       printer.Printer
-	clientFactory requester.ClientFactory
-	root          *os.Root
-	state         *plugin.State
-	guard         *guard.Guard
-	interceptor   *interceptor.Interceptor
+// streamingWriter tees output to both a capture buffer and the printer for real-time display.
+type streamingWriter struct {
+	capture *fixedSizeWriter
+	printer printer.Printer
+	label   string
+	mu      sync.Mutex // Protects concurrent writes from stdout and stderr
 }
 
-func New(cfg *config.Config, p printer.Printer, clientFactory requester.ClientFactory, root *os.Root, state *plugin.State) *Tool {
-	return &Tool{
-		cfg:           cfg,
-		printer:       p,
-		clientFactory: clientFactory,
-		root:          root,
-		state:         state,
-		guard:         guard.New(cfg),
-		interceptor:   interceptor.New(),
+func (w *streamingWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	n, err := w.capture.Write(p)
+
+	// Send to printer for real-time display
+	if n > 0 {
+		w.printer.StreamOutput(w.label, string(p[:n]))
 	}
+
+	return n, err
+}
+
+type Tool struct {
+	cfg       *config.Config
+	printer   printer.Printer
+	state     *plugin.State
+	execGuard *security.ExecGuard
+}
+
+func New(cfg *config.Config, p printer.Printer, state *plugin.State) *Tool {
+	t := &Tool{
+		cfg:       cfg,
+		printer:   p,
+		state:     state,
+		execGuard: security.NewExecGuard(cfg),
+	}
+	t.execGuard.SetAskFunc(t.askUserForCommand)
+	return t
 }
 
 func (t *Tool) Name() string {
@@ -109,84 +126,63 @@ func (t *Tool) Exec(ctx context.Context, params *ExecParams) (any, error) {
 	// #nosec G204 -- command validation is done in checkSecurity
 	cmd := exec.CommandContext(ctx, "sh", "-c", params.Command)
 	cmd.Stdin = strings.NewReader(params.Stdin)
-	cmd.Dir = t.root.Name()
+	cmd.Dir = t.state.Root.Name()
 
 	cmd.Env = makeEnvs()
 
-	w := newFixedSizeWriter(execOutputMaxSize)
-	cmd.Stdout = w
-	cmd.Stderr = w
+	// Create streaming writer that tees output to both capture buffer and printer
+	capture := newFixedSizeWriter(execOutputMaxSize)
+	label := fmt.Sprintf("exec: %s", params.Command)
+	writer := &streamingWriter{
+		capture: capture,
+		printer: t.printer,
+		label:   label,
+	}
+	cmd.Stdout = writer
+	cmd.Stderr = writer
 
 	cmdErr := cmd.Run()
+
 	if cmdErr != nil {
 		t.printer.Error("exec: command failed", "command", params.Command, "error", cmdErr)
-		if w.Truncated() {
+		if capture.Truncated() {
 			return nil, fmt.Errorf("exec command failed: %w (output truncated to %d bytes)", cmdErr, execOutputMaxSize)
 		}
-		return nil, fmt.Errorf("exec command failed: %w\n%s", cmdErr, w.String())
+		return nil, fmt.Errorf("exec command failed: %w\n%s", cmdErr, capture.String())
 	}
 
-	if w.Truncated() {
+	if capture.Truncated() {
 		t.printer.Print(printer.IconAlert, "exec truncated output", "command", params.Command)
 		return &tools.Response{
 			Status: tools.StatusOK,
-			Result: w.String() + fmt.Sprintf("\n(output truncated to %d bytes)", execOutputMaxSize),
+			Result: capture.String() + fmt.Sprintf("\n(output truncated to %d bytes)", execOutputMaxSize),
 		}, nil
 	}
 
 	return &tools.Response{
 		Status: tools.StatusOK,
-		Result: w.String(),
+		Result: capture.String(),
 	}, nil
 }
 
 func (t *Tool) checkSecurity(command string) (bool, string) {
-	if t.isCommandBlocked(command) {
-		return false, "blocked by security patterns"
+	if err := t.execGuard.Check(command, t.state.ReadOnly); err != nil {
+		return false, err.Error()
 	}
-
-	if t.cfg.Bool("guard.enable") {
-		allowed, reason, err := t.guard.CheckSecurity(command, t.state.ReadOnly)
-		if err != nil {
-			return false, fmt.Sprintf("security check failed: %v", err)
-		}
-		if !allowed {
-			if t.cfg.Bool("guard.ask") {
-				if askUserForCommand(command, reason) {
-					return true, ""
-				}
-				return false, "user declined command execution"
-			}
-			return false, reason
-		}
-	}
-
 	return true, ""
 }
 
-func (t *Tool) isCommandBlocked(command string) bool {
-	return t.interceptor.IsBlocked(command)
-}
-
 // askUserForCommand prompts the user for confirmation before executing a blocked command.
-func askUserForCommand(command, reason string) bool {
-	fmt.Printf("Security guard blocked this command:\n\n")
-	fmt.Printf("Command: %s\n", command)
-	fmt.Printf("Reason: %s\n\n", reason)
-
-	var answer string
+func (t *Tool) askUserForCommand(command, reason string) bool {
+	t.printer.Print(printer.IconGuard, "Security guard blocked this command", "command", command, "reason", reason)
 
 	for {
-		fmt.Printf("Do you want to execute it anyway? (y/N): ")
-		answer = ""
-		_, _ = fmt.Scanln(&answer)
+		answer := t.printer.Ask("Type 'y' to execute or 'n' to cancel")
 		answer = strings.ToLower(strings.TrimSpace(answer))
 		if answer == "y" || answer == "n" {
-			break
+			return answer == "y"
 		}
 	}
-
-	return answer == "y"
 }
 
 func makeEnvs() []string {

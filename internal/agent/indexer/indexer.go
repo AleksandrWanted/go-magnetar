@@ -4,17 +4,18 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/wmentor/go-magnetar/internal/chunk"
 	"github.com/wmentor/go-magnetar/internal/codec"
+	"github.com/wmentor/go-magnetar/internal/common"
 	"github.com/wmentor/go-magnetar/internal/config"
 	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
-	"github.com/wmentor/go-magnetar/internal/store"
+	"github.com/wmentor/go-magnetar/internal/tools"
+	"github.com/wmentor/go-magnetar/internal/tools/file/read"
 	"github.com/wmentor/go-magnetar/internal/tools/rag"
 	"github.com/wmentor/go-magnetar/internal/tools/web/webfetch"
 )
@@ -24,6 +25,7 @@ type Indexer struct {
 	cfg   *config.Config
 	store rag.Store
 	fetch *webfetch.Tool
+	state *plugin.State
 }
 
 // excludedDirNames are directories that should not be indexed.
@@ -39,6 +41,7 @@ var plainTextExts = map[string]struct{}{
 	".go":   {},
 	".js":   {},
 	".jsx":  {},
+	".lua":  {},
 	".ts":   {},
 	".tsx":  {},
 	".php":  {},
@@ -46,9 +49,11 @@ var plainTextExts = map[string]struct{}{
 	".rs":   {},
 	".py":   {},
 	".c":    {},
+	".cxx":  {},
 	".h":    {},
 	".cpp":  {},
 	".hpp":  {},
+	".hxx":  {},
 	".java": {},
 	".sh":   {},
 	".yaml": {},
@@ -58,18 +63,14 @@ var plainTextExts = map[string]struct{}{
 }
 
 // New creates a new Indexer instance.
-func New(cfg *config.Config, root *os.Root, state *plugin.State) (*Indexer, error) {
-	vecStore, err := store.NewStore(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("init RAG store error: %w", err)
-	}
-
+func New(cfg *config.Config, state *plugin.State) (*Indexer, error) {
 	fetchTool := webfetch.NewTool(cfg, state.Printer, state.RequesterFactory, state)
 
 	return &Indexer{
 		cfg:   cfg,
-		store: vecStore,
+		store: state.VectorStore,
 		fetch: fetchTool,
+		state: state,
 	}, nil
 }
 
@@ -83,24 +84,20 @@ func (idx *Indexer) IndexFile(filename string, msg string) error {
 func (idx *Indexer) indexFileChunks(filename, msg string) (int, error) {
 	printer.Print(printer.IconFile, "indexer: indexing file", "file", filename)
 
-	ext := strings.ToLower(filepath.Ext(filename))
+	st := idx.state.Clone()
+	st.Root = nil
 
-	var data []byte
-	var err error
+	reader := read.New(idx.cfg, idx.state.Printer, st)
 
-	if reader, e := codec.GetCodec(ext); e == nil {
-		text, err := reader.ReadFile(filename)
-		if err != nil {
-			return 0, fmt.Errorf("indexer: failed to read %s file %q: %w", ext, filename, err)
-		}
-		data = []byte(text)
-	} else {
-		data, err = os.ReadFile(filename)
-		if err != nil {
-			return 0, fmt.Errorf("indexer: failed to read file %q: %w", filename, err)
-		}
+	result, err := reader.Exec(context.TODO(), &read.FileReadParams{Filename: common.ExpandHome(filename)})
+	if err != nil {
+		return 0, fmt.Errorf("indexer: failed to read file %q: %w", filename, err)
 	}
-	return idx.chunkAndSave(string(data), msg)
+
+	if data, ok := result.(*tools.Response); ok {
+		return idx.chunkAndSave(data.Result, msg)
+	}
+	return 0, fmt.Errorf("indexer: invalid result type %T from read file tool for %q", result, filename)
 }
 
 // IndexURL fetches content from a URL, chunks it, and stores it in the RAG knowledge base.

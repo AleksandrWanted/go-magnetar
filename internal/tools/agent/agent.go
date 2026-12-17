@@ -2,12 +2,10 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
-	"github.com/pkg/errors"
-
-	agentcore "github.com/wmentor/go-magnetar/internal/agent"
-	"github.com/wmentor/go-magnetar/internal/agent/subagent"
+	"github.com/wmentor/go-magnetar/internal/agent"
 	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
 	"github.com/wmentor/go-magnetar/internal/tools"
@@ -34,7 +32,7 @@ func NewTool(agentName string, state *plugin.State) *Tool {
 
 // Name returns the tool name.
 func (t *Tool) Name() string {
-	return "agent_" + agentcore.NormalizeAgentName(t.agentName)
+	return "agent_" + agent.NormalizeAgentName(t.agentName)
 }
 
 // Description returns the tool description.
@@ -53,6 +51,8 @@ func (t *Tool) Exec(ctx context.Context, params *AgentParams) (any, error) {
 	}
 
 	t.state.Printer.ToolCall(printer.IconRobot, "agent", "agent", t.agentName)
+	t.state.Printer.SetActivity(t.agentName)
+	defer t.state.Printer.SetActivity("")
 	defer t.state.Printer.ToolCall(printer.IconDone, "agent: completed", "agent", t.agentName)
 
 	t.state.Printer.PrintRaw(params.Message)
@@ -63,21 +63,22 @@ func (t *Tool) Exec(ctx context.Context, params *AgentParams) (any, error) {
 	}
 
 	// Create subagent
-	sa, err := subagent.New(t.agentName, t.state)
+	sa, err := agent.New(t.agentName, t.state, nil)
 	if err != nil {
 		t.state.Printer.Error("agent: failed to create subagent", "agent", t.agentName, "err", err)
 		return nil, fmt.Errorf("failed to create subagent %q: %w", t.agentName, err)
 	}
 
 	// Execute request
-	response, err := sa.Ask(params.Message)
+	response, err := sa.Ask(ctx, params.Message)
 	if err != nil {
+		if errors.Is(err, agent.ErrInfiniteLoop) {
+			t.state.Printer.Error("agent: infinite loop detected", "agent", t.agentName)
+			return nil, fmt.Errorf("infinite loop detected in subagent %q: %w", t.agentName, err)
+		}
 		t.state.Printer.Error("agent: failed to ask subagent", "agent", t.agentName, "err", err)
 		return nil, fmt.Errorf("failed to ask subagent %q: %w", t.agentName, err)
 	}
-
-	t.state.Printer.PrintRaw("agent response: ")
-	t.state.Printer.PrintRaw(response)
 
 	return &tools.Response{
 		Status: tools.StatusOK,

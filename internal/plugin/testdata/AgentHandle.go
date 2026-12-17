@@ -5,6 +5,8 @@
 package testdata
 
 import (
+	"context"
+
 	"github.com/sashabaranov/go-openai"
 	mock "github.com/stretchr/testify/mock"
 	"github.com/wmentor/go-magnetar/internal/config"
@@ -47,13 +49,14 @@ func (_m *AgentHandle) EXPECT() *AgentHandle_Expecter {
 }
 
 // Compact provides a mock function for the type AgentHandle
-func (_mock *AgentHandle) Compact(mode ...string) error {
+func (_mock *AgentHandle) Compact(ctx context.Context, mode ...string) error {
 	// string
 	_va := make([]any, len(mode))
 	for _i := range mode {
 		_va[_i] = mode[_i]
 	}
 	var _ca []any
+	_ca = append(_ca, ctx)
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
 
@@ -62,8 +65,8 @@ func (_mock *AgentHandle) Compact(mode ...string) error {
 	}
 
 	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(...string) error); ok {
-		r0 = returnFunc(mode...)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, ...string) error); ok {
+		r0 = returnFunc(ctx, mode...)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -76,24 +79,30 @@ type AgentHandle_Compact_Call struct {
 }
 
 // Compact is a helper method to define mock.On call
+//   - ctx context.Context
 //   - mode ...string
-func (_e *AgentHandle_Expecter) Compact(mode ...any) *AgentHandle_Compact_Call {
+func (_e *AgentHandle_Expecter) Compact(ctx any, mode ...any) *AgentHandle_Compact_Call {
 	return &AgentHandle_Compact_Call{Call: _e.mock.On("Compact",
-		append([]any{}, mode...)...)}
+		append([]any{ctx}, mode...)...)}
 }
 
-func (_c *AgentHandle_Compact_Call) Run(run func(mode ...string)) *AgentHandle_Compact_Call {
+func (_c *AgentHandle_Compact_Call) Run(run func(ctx context.Context, mode ...string)) *AgentHandle_Compact_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 []string
-		variadicArgs := make([]string, len(args)-0)
-		for i, a := range args[0:] {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 []string
+		variadicArgs := make([]string, len(args)-1)
+		for i, a := range args[1:] {
 			if a != nil {
 				variadicArgs[i] = a.(string)
 			}
 		}
-		arg0 = variadicArgs
+		arg1 = variadicArgs
 		run(
-			arg0...,
+			arg0,
+			arg1...,
 		)
 	})
 	return _c
@@ -104,7 +113,7 @@ func (_c *AgentHandle_Compact_Call) Return(err error) *AgentHandle_Compact_Call 
 	return _c
 }
 
-func (_c *AgentHandle_Compact_Call) RunAndReturn(run func(mode ...string) error) *AgentHandle_Compact_Call {
+func (_c *AgentHandle_Compact_Call) RunAndReturn(run func(ctx context.Context, mode ...string) error) *AgentHandle_Compact_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -304,5 +313,64 @@ func (_c *AgentHandle_SetMessages_Call) Return() *AgentHandle_SetMessages_Call {
 
 func (_c *AgentHandle_SetMessages_Call) RunAndReturn(run func(chatCompletionMessages []openai.ChatCompletionMessage)) *AgentHandle_SetMessages_Call {
 	_c.Run(run)
+	return _c
+}
+
+// TokenUsage provides a mock function for the type AgentHandle
+func (_mock *AgentHandle) TokenUsage() (int, int, int) {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for TokenUsage")
+	}
+
+	var r0 int
+	var r1 int
+	var r2 int
+	if returnFunc, ok := ret.Get(0).(func() (int, int, int)); ok {
+		return returnFunc()
+	}
+	if returnFunc, ok := ret.Get(0).(func() int); ok {
+		r0 = returnFunc()
+	} else {
+		r0 = ret.Get(0).(int)
+	}
+	if returnFunc, ok := ret.Get(1).(func() int); ok {
+		r1 = returnFunc()
+	} else {
+		r1 = ret.Get(1).(int)
+	}
+	if returnFunc, ok := ret.Get(2).(func() int); ok {
+		r2 = returnFunc()
+	} else {
+		r2 = ret.Get(2).(int)
+	}
+	return r0, r1, r2
+}
+
+// AgentHandle_TokenUsage_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'TokenUsage'
+type AgentHandle_TokenUsage_Call struct {
+	*mock.Call
+}
+
+// TokenUsage is a helper method to define mock.On call
+func (_e *AgentHandle_Expecter) TokenUsage() *AgentHandle_TokenUsage_Call {
+	return &AgentHandle_TokenUsage_Call{Call: _e.mock.On("TokenUsage")}
+}
+
+func (_c *AgentHandle_TokenUsage_Call) Run(run func()) *AgentHandle_TokenUsage_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *AgentHandle_TokenUsage_Call) Return(n int, n1 int, n2 int) *AgentHandle_TokenUsage_Call {
+	_c.Call.Return(n, n1, n2)
+	return _c
+}
+
+func (_c *AgentHandle_TokenUsage_Call) RunAndReturn(run func() (int, int, int)) *AgentHandle_TokenUsage_Call {
+	_c.Call.Return(run)
 	return _c
 }

@@ -12,20 +12,16 @@ The built-in generic plugin provides the following placeholders that are automat
 | `{{uuid}}` | A random UUID v4 |
 | `{{date}}` | Current date in `YYYY-MM-DD` format |
 | `{{now}}` | Current date and time in `YYYY-MM-DD HH:MM:SS` format |
-| `{{file:filename}}` | Reads file content and replaces placeholder with the file contents. Supports `.md`, `.txt`, `.csv`, `.tsv`, `.docx`, `.pdf`, `.odt`, `.pptx`, `.xlsx`, and `.html` files, absolute paths and `~/` home directory prefix |
+| `{{file:filename}}` | Reads file content and replaces placeholder with the file contents. Supports `.md`, `.txt`, `.csv`, `.tsv`, `.docx`, `.pdf`, `.odt`, `.pptx`, `.xlsx`, `.html`, and `.epub` files, absolute paths and `~/` home directory prefix |
 | `{{env:VARIABLE}}` | Value of environment variable `VARIABLE` |
 
-## Guard agent placeholders
+## Guard placeholders
 
-The guard agent (see [Configuration > Guard](./configuration.md#guard-agent)) uses the following placeholder in its system prompt:
-
-| Placeholder | Description |
-|---|---|
-| `{{ALLOWED_UTILITIES}}` | List of trusted utilities configured via `guard.allow` parameter. Commands using only these utilities (without dangerous patterns like pipes to shell) are considered safe. |
+ExecGuard (see [Configuration > Guard](./configuration.md#guard)) uses pattern-based command security rules configured via `guard.exec`. Commands are validated against these patterns before execution.
 
 ## File content substitution
 
-The `{{file:filename}}` placeholder supports reading file contents. See [docs/file_codecs.md](./docs/file_codecs.md) for a complete list of supported file formats and codec implementation details.
+The `{{file:filename}}` placeholder supports reading file contents. See [file_codecs.md](file_codecs.md) for a complete list of supported file formats and codec implementation details.
 
 File paths can be absolute or use `~/` for the home directory prefix.
 

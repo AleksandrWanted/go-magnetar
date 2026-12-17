@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
 	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
 	"github.com/wmentor/go-magnetar/internal/response"
@@ -40,8 +39,7 @@ func newTestTools(t *testing.T, yaml string) *Tool {
 
 	// Create a valid printer and request factory for tests
 	p := printer.GetDefault()
-	clientFactory := requester.NewFactory()
-	return New(cfg, p, clientFactory, rootFS, &plugin.State{Config: cfg, ReadOnly: false, ResponseStore: responseStore})
+	return New(cfg, p, &plugin.State{Config: cfg, ReadOnly: false, ResponseStore: responseStore, Root: rootFS})
 }
 
 // parseResult parses the result from Exec which can be either a string or *tools.Response
@@ -76,7 +74,7 @@ func TestFileListSuccess(t *testing.T) {
 	g := newTestTools(t, "")
 
 	// Create some test files
-	rootDir := g.root.Name()
+	rootDir := g.state.Root.Name()
 	if err := os.WriteFile(filepath.Join(rootDir, "file1.txt"), []byte("content1"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +92,7 @@ func TestFileListSuccess(t *testing.T) {
 	}
 
 	// Test list without filter
-	result, err := g.Exec(t.Context(), nil)
+	result, err := g.Exec(t.Context(), &FileListParams{})
 	if err != nil {
 		t.Fatalf("Exec() failed: %v", err)
 	}
@@ -124,7 +122,7 @@ func TestFileListWithFilter(t *testing.T) {
 	g := newTestTools(t, "")
 
 	// Create some test files
-	rootDir := g.root.Name()
+	rootDir := g.state.Root.Name()
 	if err := os.WriteFile(filepath.Join(rootDir, "file1.txt"), []byte("content1"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +165,7 @@ func TestFileListWithGlobPattern(t *testing.T) {
 	g := newTestTools(t, "")
 
 	// Create some test files
-	rootDir := g.root.Name()
+	rootDir := g.state.Root.Name()
 	if err := os.WriteFile(filepath.Join(rootDir, "test_file1.txt"), []byte("content1"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +208,7 @@ func TestFileListWithDirectories(t *testing.T) {
 	g := newTestTools(t, "")
 
 	// Create directories
-	rootDir := g.root.Name()
+	rootDir := g.state.Root.Name()
 	subdir1 := filepath.Join(rootDir, "dir1")
 	subdir2 := filepath.Join(rootDir, "dir2")
 	if err := os.Mkdir(subdir1, 0o755); err != nil {
@@ -224,7 +222,7 @@ func TestFileListWithDirectories(t *testing.T) {
 	}
 
 	// Test list without filter - should include directories
-	result, err := g.Exec(t.Context(), nil)
+	result, err := g.Exec(t.Context(), &FileListParams{})
 	if err != nil {
 		t.Fatalf("Exec() failed: %v", err)
 	}
@@ -252,7 +250,7 @@ func TestFileListEmptyRoot(t *testing.T) {
 	g := newTestTools(t, "")
 
 	// Test list on empty directory
-	result, err := g.Exec(t.Context(), nil)
+	result, err := g.Exec(t.Context(), &FileListParams{})
 	if err != nil {
 		t.Fatalf("Exec() failed: %v", err)
 	}
@@ -266,5 +264,117 @@ func TestFileListEmptyRoot(t *testing.T) {
 	// Result should be empty or just error
 	if resp.Result != "" && !strings.Contains(resp.Result, "error") {
 		t.Errorf("Exec() result = %q, want empty or error", resp.Result)
+	}
+}
+
+func TestFileListWithPathBasedFilter(t *testing.T) {
+	t.Parallel()
+
+	g := newTestTools(t, "")
+
+	// Create directory structure
+	rootDir := g.state.Root.Name()
+	subdir := filepath.Join(rootDir, "internal", "plugins")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subdir, "plugin.go"), []byte("content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootDir, "main.go"), []byte("content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Test path-based filter
+	params := &FileListParams{Filter: "internal/plugins/*.go"}
+	result, err := g.Exec(t.Context(), params)
+	if err != nil {
+		t.Fatalf("Exec() failed: %v", err)
+	}
+
+	resp := parseResult(t, result)
+
+	if resp.Status != tools.StatusOK {
+		t.Errorf("Exec() status = %q, want %q", resp.Status, tools.StatusOK)
+	}
+
+	if !strings.Contains(resp.Result, "internal/plugins/plugin.go") {
+		t.Errorf("Exec() result should contain internal/plugins/plugin.go: %s", resp.Result)
+	}
+
+	if strings.Contains(resp.Result, "main.go") {
+		t.Errorf("Exec() result should not contain main.go: %s", resp.Result)
+	}
+}
+
+func TestFileListWithDoubleStarPattern(t *testing.T) {
+	t.Parallel()
+
+	g := newTestTools(t, "")
+
+	// Create nested directory structure
+	rootDir := g.state.Root.Name()
+	subdir1 := filepath.Join(rootDir, "internal", "plugins", "gitlab")
+	subdir2 := filepath.Join(rootDir, "internal", "tools")
+	if err := os.MkdirAll(subdir1, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(subdir2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subdir1, "plugin.go"), []byte("content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subdir2, "tool.go"), []byte("content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootDir, "main.go"), []byte("content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Test ** pattern for recursive matching
+	params := &FileListParams{Filter: "internal/**/*.go"}
+	result, err := g.Exec(t.Context(), params)
+	if err != nil {
+		t.Fatalf("Exec() failed: %v", err)
+	}
+
+	resp := parseResult(t, result)
+
+	if resp.Status != tools.StatusOK {
+		t.Errorf("Exec() status = %q, want %q", resp.Status, tools.StatusOK)
+	}
+
+	if !strings.Contains(resp.Result, "internal/plugins/gitlab/plugin.go") {
+		t.Errorf("Exec() result should contain internal/plugins/gitlab/plugin.go: %s", resp.Result)
+	}
+
+	if !strings.Contains(resp.Result, "internal/tools/tool.go") {
+		t.Errorf("Exec() result should contain internal/tools/tool.go: %s", resp.Result)
+	}
+
+	if strings.Contains(resp.Result, "main.go") {
+		t.Errorf("Exec() result should not contain main.go: %s", resp.Result)
+	}
+}
+
+func TestFileListNilParams(t *testing.T) {
+	t.Parallel()
+
+	g := newTestTools(t, "")
+
+	result, err := g.Exec(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("Exec() returned unexpected error: %v", err)
+	}
+
+	resp := parseResult(t, result)
+
+	if resp.Status != tools.StatusOK {
+		t.Errorf("Exec() status = %q, want %q", resp.Status, tools.StatusOK)
+	}
+
+	if !strings.Contains(resp.Result, "error") {
+		t.Errorf("Exec() result should contain error message, got: %s", resp.Result)
 	}
 }

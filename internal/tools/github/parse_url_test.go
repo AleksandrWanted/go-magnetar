@@ -1,6 +1,7 @@
 package github
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -102,4 +103,17 @@ func TestParseGitHubRepoURL(t *testing.T) {
 			assert.Equal(t, tt.want[1], repo, "repo mismatch")
 		})
 	}
+}
+
+func TestFetchFileEmptyPath(t *testing.T) {
+	t.Parallel()
+
+	g := &GitHubTools{enabled: true}
+	_, err := g.FetchFile(context.Background(), "owner/repo", "main", "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "file path must not be empty")
+
+	_, err = g.FetchFile(context.Background(), "owner/repo", "main", "   ")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "file path must not be empty")
 }

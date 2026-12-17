@@ -3,10 +3,12 @@ package config
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/user"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/x/exp/slice"
 	"github.com/knadh/koanf/parsers/yaml"
@@ -29,12 +31,8 @@ type Config struct {
 
 var ErrProfileNotFound = errors.New("profile not found")
 
-// Load reads and parses a YAML config file at the given path.
-func Load(path string) (*Config, error) {
-	k := koanf.New(".")
-
-	// defaults holds default config values that are applied before the
-	// YAML file is loaded, so the user doesn't need to set them.
+// defaultValues returns standard default config values.
+func defaultValues() map[string]any {
 	defaults := map[string]any{
 		"rag.chunk.size":             2048,                    // runes; matches DefaultConfig in internal/chunk
 		"rag.chunk.overlap":          256,                     // runes; ~12.5% overlap is the RAG sweet-spot
@@ -56,9 +54,6 @@ func Load(path string) (*Config, error) {
 		"github.base_url":            "",                      // GitHub base URL (optional)
 		"github.access_key":          "",                      // GitHub access key (optional)
 		"github.enable":              false,                   // enable GitHub integration (default: false)
-		"guard.enable":               false,                   // enable guard agent for exec commands (default: false)
-		"guard.ask":                  false,                   // ask user for confirmation when guard blocks a command (default: false)
-		"guard.allow":                []string{},              // list of trusted utilities that are safe to execute (e.g., ["ls", "pwd"])
 		"ssh.enable":                 false,                   // enable SSH execution (default: false)
 		"ssh.user":                   "",                      // SSH username (optional, defaults to current user)
 		"ssh.key":                    "~/.ssh/id_rsa",         // SSH private key path (optional)
@@ -67,11 +62,36 @@ func Load(path string) (*Config, error) {
 		"ssh.remote_dir":             "",                      // remote working directory (optional, default: $HOME)
 		"ssh.timeout":                120,                     // SSH command timeout in seconds (default: 120)
 		"compact.mode":               "soft",                  // compacting strategy: soft or compact (default: soft)
+		"compact.threshold_ratio":    0.8,                     // ratio of llm.context for compaction threshold (default: 0.8 = 80%)
+		"web.proxy.http":             os.Getenv("HTTP_PROXY"),
+		"web.proxy.https":            os.Getenv("HTTPS_PROXY"),
+		"web.proxy.noproxy":          os.Getenv("NO_PROXY"),
+		"mcp.mode":                   "stdio", // MCP mode: stdio | http (default: stdio)
+		"mcp.server.host":            "",      // host for HTTP server (default: empty for stdio)
+		"mcp.server.port":            12123,   // port for HTTP server (default: 12123)
+		"mcp.server.cert":            "",      // path to TLS certificate (empty for HTTP, required for HTTPS)
+		"mcp.server.key":             "",      // path to TLS private key (empty for HTTP, required for HTTPS)
+		"mcp.server.tls":             false,   // enable TLS encryption (default: false)
+		"mcp.server.endpoint":        "/mcp",  // HTTP endpoint path (default: /mcp)
+		"beep.enable":                false,   // enable beep notification on long response times (default: false)
+		"beep.timeout":               "30s",   // duration threshold for beep trigger (default: 30s)
+		"guard.enable":               true,    // enable security guards (default: true)
 	}
 
 	if currentUser, err := user.Current(); err == nil {
 		defaults["ssh.user"] = currentUser
 	}
+
+	return defaults
+}
+
+// Load reads and parses a YAML config file at the given path.
+func Load(path string) (*Config, error) {
+	k := koanf.New(".")
+
+	// defaults holds default config values that are applied before the
+	// YAML file is loaded, so the user doesn't need to set them.
+	defaults := defaultValues()
 
 	if err := k.Load(confmap.Provider(defaults, "."), nil); err != nil {
 		return nil, fmt.Errorf("config: failed to load defaults: %w", err)
@@ -103,24 +123,25 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("config: unsupported config version %q", ver)
 	}
 
-	// Load include files (override main values)
-	includes := k.Strings("include")
-	for _, includePath := range includes {
-		if includePath == "" {
-			continue
-		}
-		// Resolve include path relative to main config directory
-		includeAbsPath, err := filepath.Abs(filepath.Join(filepath.Dir(path), includePath))
-		if err != nil {
-			return nil, fmt.Errorf("config: failed to resolve include path %q: %w", includePath, err)
-		}
+	configDir := filepath.Dir(path)
+	pluginDir := filepath.Join(configDir, "plugins")
 
-		if err := k.Load(file.Provider(includeAbsPath), yaml.Parser()); err != nil {
-			return nil, fmt.Errorf("config: failed to load include %q: %w", includeAbsPath, err)
+	if items, err := os.ReadDir(pluginDir); err == nil {
+		// Load plugin files (override main values)
+		for _, includePath := range items {
+			if includePath.IsDir() || !strings.HasSuffix(includePath.Name(), ".yml") {
+				continue
+			}
+			includeAbsPath, err := filepath.Abs(filepath.Join(pluginDir, includePath.Name()))
+			if err != nil {
+				return nil, fmt.Errorf("config: failed to resolve include path %q: %w", includePath, err)
+			}
+
+			if err := k.Load(file.Provider(includeAbsPath), yaml.Parser()); err != nil {
+				return nil, fmt.Errorf("config: failed to load include %q: %w", includeAbsPath, err)
+			}
 		}
 	}
-
-	configDir := filepath.Dir(path)
 
 	return &Config{
 		cfg:       k,
@@ -155,14 +176,24 @@ func (c *Config) Float64(key string) float64 {
 	return c.cfg.Float64(c.calcKey(key))
 }
 
+// Map returns the map[string]string value for the given key.
+func (c *Config) Map(key string) map[string]string {
+	return c.cfg.StringMap(c.calcKey(key))
+}
+
 // Strings returns the string slice value for the given key.
 func (c *Config) Strings(key string) []string {
-	return c.cfg.Strings(c.calcKey(key))
+	values := c.cfg.Strings(c.calcKey(key))
+	result := make([]string, len(values))
+	for i, v := range values {
+		result[i] = ResolveEnvVars(v, c.configDir)
+	}
+	return result
 }
 
 // String returns the string value for the given key.
 func (c *Config) ProfileParamString(key string) string {
-	return ResolveEnvVars(c.String(c.makeProfileKey(key)), c.configDir)
+	return c.String(c.makeProfileKey(key))
 }
 
 // Bool returns the boolean value for the given key.
@@ -223,4 +254,17 @@ func (c *Config) Copy() *Config {
 		profile:   c.profile,
 		configDir: c.configDir,
 	}
+}
+
+func (c *Config) Duration(key string) time.Duration {
+	return c.cfg.Duration(c.calcKey(key))
+}
+
+func (c *Config) ProfileParamDuration(key string) time.Duration {
+	return c.Duration(c.makeProfileKey(key))
+}
+
+// ConfigDir returns the directory containing the configuration file.
+func (c *Config) ConfigDir() string {
+	return c.configDir
 }

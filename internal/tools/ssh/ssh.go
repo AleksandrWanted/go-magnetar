@@ -3,20 +3,18 @@ package ssh
 import (
 	"context"
 	"fmt"
-	"os"
 	"os/user"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/melbahja/goph/v2"
 
-	"github.com/wmentor/go-magnetar/internal/agent/guard"
-	"github.com/wmentor/go-magnetar/internal/command/interceptor"
 	"github.com/wmentor/go-magnetar/internal/common"
 	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
 	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
+	"github.com/wmentor/go-magnetar/internal/security"
 	"github.com/wmentor/go-magnetar/internal/tools"
 )
 
@@ -25,26 +23,76 @@ const (
 	execOutputMaxSize = 64 * 1024
 )
 
-type Tool struct {
-	cfg           *config.Config
-	printer       printer.Printer
-	clientFactory requester.ClientFactory
-	root          *os.Root
-	state         *plugin.State
-	guard         *guard.Guard
-	interceptor   *interceptor.Interceptor
+// fixedSizeWriter is a bounded buffer that tracks whether it's full.
+type fixedSizeWriter struct {
+	data    []byte
+	written int
+	limit   int
+	full    bool
 }
 
-func New(cfg *config.Config, p printer.Printer, clientFactory requester.ClientFactory, root *os.Root, state *plugin.State) *Tool {
-	return &Tool{
-		cfg:           cfg,
-		printer:       p,
-		clientFactory: clientFactory,
-		root:          root,
-		state:         state,
-		guard:         guard.New(cfg),
-		interceptor:   interceptor.New(),
+func newFixedSizeWriter(limit int) *fixedSizeWriter {
+	return &fixedSizeWriter{limit: limit, data: make([]byte, limit)}
+}
+
+func (w *fixedSizeWriter) Write(p []byte) (int, error) {
+	remain := w.limit - w.written
+	if len(p) > remain {
+		p = p[:remain]
+		w.full = true
 	}
+
+	n := copy(w.data[w.written:], p)
+	w.written += n
+	return n, nil
+}
+
+func (w *fixedSizeWriter) String() string {
+	return string(w.data[:w.written])
+}
+
+func (w *fixedSizeWriter) Truncated() bool {
+	return w.full
+}
+
+// streamingWriter tees output to both a capture buffer and the printer for real-time display.
+type streamingWriter struct {
+	capture *fixedSizeWriter
+	printer printer.Printer
+	label   string
+	mu      sync.Mutex // Protects concurrent writes from stdout and stderr
+}
+
+func (w *streamingWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	n, err := w.capture.Write(p)
+
+	// Send to printer for real-time display
+	if n > 0 {
+		w.printer.StreamOutput(w.label, string(p[:n]))
+	}
+
+	return n, err
+}
+
+type Tool struct {
+	cfg       *config.Config
+	printer   printer.Printer
+	state     *plugin.State
+	execGuard *security.ExecGuard
+}
+
+func New(cfg *config.Config, p printer.Printer, state *plugin.State) *Tool {
+	t := &Tool{
+		cfg:       cfg,
+		printer:   p,
+		state:     state,
+		execGuard: security.NewExecGuard(cfg),
+	}
+	t.execGuard.SetAskFunc(t.askUserForCommand)
+	return t
 }
 
 func (t *Tool) Name() string {
@@ -142,72 +190,58 @@ func (t *Tool) Exec(ctx context.Context, params *SSHParams) (any, error) {
 		return nil, fmt.Errorf("failed to create SSH command: %w", err)
 	}
 
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.printer.Error("ssh: command execution failed", "command", params.Command, "err", err)
-		return nil, fmt.Errorf("command execution failed: %w", err)
+	// Create streaming writer that tees output to both capture buffer and printer
+	capture := newFixedSizeWriter(execOutputMaxSize)
+	label := fmt.Sprintf("ssh: %s@%s: %s", sshUser, params.Addr, params.Command)
+	writer := &streamingWriter{
+		capture: capture,
+		printer: t.printer,
+		label:   label,
 	}
-	outputStr := string(output)
-	if len(output) > execOutputMaxSize {
+	cmd.Stdout = writer
+	cmd.Stderr = writer
+
+	cmdErr := cmd.Run()
+	if cmdErr != nil {
+		t.printer.Error("ssh: command execution failed", "command", params.Command, "err", cmdErr)
+		if capture.Truncated() {
+			return nil, fmt.Errorf("command execution failed: %w (output truncated to %d bytes)", cmdErr, execOutputMaxSize)
+		}
+		return nil, fmt.Errorf("command execution failed: %w\n%s", cmdErr, capture.String())
+	}
+
+	if capture.Truncated() {
 		t.printer.Print(printer.IconAlert, "ssh truncated output", "command", params.Command)
 		return &tools.Response{
 			Status: tools.StatusOK,
-			Result: outputStr[:execOutputMaxSize] + fmt.Sprintf("\n(output truncated to %d bytes)", execOutputMaxSize),
+			Result: capture.String() + fmt.Sprintf("\n(output truncated to %d bytes)", execOutputMaxSize),
 		}, nil
 	}
 
 	return &tools.Response{
 		Status: tools.StatusOK,
-		Result: outputStr,
+		Result: capture.String(),
 	}, nil
 }
 
 func (t *Tool) checkSecurity(command string) (bool, string) {
-	if t.isCommandBlocked(command) {
-		return false, "blocked by security patterns"
+	if err := t.execGuard.Check(command, t.state.ReadOnly); err != nil {
+		return false, err.Error()
 	}
-
-	if t.cfg.Bool("guard.enable") {
-		allowed, reason, err := t.guard.CheckSecurity(command, t.state.ReadOnly)
-		if err != nil {
-			return false, fmt.Sprintf("security check failed: %v", err)
-		}
-		if !allowed {
-			if t.cfg.Bool("guard.ask") {
-				if askUserForCommand(command, reason) {
-					return true, ""
-				}
-				return false, "user declined command execution"
-			}
-			return false, reason
-		}
-	}
-
 	return true, ""
 }
 
-func (t *Tool) isCommandBlocked(command string) bool {
-	return t.interceptor.IsBlocked(command)
-}
-
-func askUserForCommand(command, reason string) bool {
-	fmt.Printf("Security guard blocked this command:\n\n")
-	fmt.Printf("Command: %s\n", command)
-	fmt.Printf("Reason: %s\n\n", reason)
-
-	var answer string
+// askUserForCommand prompts the user for confirmation before executing a blocked command.
+func (t *Tool) askUserForCommand(command, reason string) bool {
+	t.printer.Print(printer.IconGuard, "Security guard blocked this command", "command", command, "reason", reason)
 
 	for {
-		fmt.Printf("Do you want to execute it anyway? (y/N): ")
-		answer = ""
-		_, _ = fmt.Scanln(&answer)
+		answer := t.printer.Ask("Type 'y' to execute or 'n' to cancel")
 		answer = strings.ToLower(strings.TrimSpace(answer))
 		if answer == "y" || answer == "n" {
-			break
+			return answer == "y"
 		}
 	}
-
-	return answer == "y"
 }
 
 type SSHParams struct {

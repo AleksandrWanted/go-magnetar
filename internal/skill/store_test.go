@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/wmentor/go-magnetar/internal/plugin"
 )
 
 func TestStore(t *testing.T) {
@@ -54,6 +56,24 @@ func TestStore(t *testing.T) {
 		cloned := skillPtr.Clone()
 		if cloned == skillPtr {
 			t.Error("List() returned same pointer instead of clone")
+		}
+	})
+
+	t.Run("nil skill entry is skipped", func(t *testing.T) {
+		st := NewStore()
+		st.skills["nil-skill"] = nil
+		st.skills["valid-skill"] = &plugin.Skill{Name: "valid-skill", Enable: true}
+
+		skills, err := st.List(context.Background())
+		if err != nil {
+			t.Fatalf("List() error: %v", err)
+		}
+
+		if len(skills) != 1 {
+			t.Fatalf("expected 1 skill (nil entry skipped), got %d", len(skills))
+		}
+		if skills[0].Name != "valid-skill" {
+			t.Errorf("expected skill name 'valid-skill', got %q", skills[0].Name)
 		}
 	})
 
@@ -129,4 +149,25 @@ func TestStore(t *testing.T) {
 			t.Errorf("expected 0 skills (hidden dir should be skipped), got %d", len(skills))
 		}
 	})
+}
+
+// A SKILL.md written on Windows has CRLF endings and may carry a UTF-8 BOM.
+// Both used to make the skill disappear with only a debug line (#728).
+func TestStoreLoadsACRLFSkillWithBOM(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	body := "\xef\xbb\xbf---\r\nname: crlf-skill\r\ndescription: from windows\r\n---\r\nDo the thing.\r\n"
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewStore(dir)
+	skills, err := store.List(context.Background())
+	if err != nil {
+		t.Fatalf("List() error: %v", err)
+	}
+	if len(skills) != 1 || skills[0].Name != "crlf-skill" {
+		t.Fatalf("expected the CRLF skill to load, got %+v", skills)
+	}
 }

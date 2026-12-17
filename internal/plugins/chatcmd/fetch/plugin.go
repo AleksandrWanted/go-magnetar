@@ -1,11 +1,9 @@
 package fetchplugin
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,14 +19,20 @@ func init() {
 
 const (
 	timeout = time.Second * 30
+
+	// usageMessage keeps the command in a code span, so the markdown renderer shows <url>
+	// instead of dropping it as an HTML tag.
+	usageMessage = "Usage: `/fetch <url> [file]`"
 )
 
 type Plugin struct {
-	tool *webfetch.Tool
+	tool  *webfetch.Tool
+	state *plugin.State
 }
 
 func (p *Plugin) Init(s *plugin.State, hub plugin.Hub) error {
-	p.tool = webfetch.NewTool(s.Config, s.Printer, s.RequesterFactory, s)
+	p.tool = webfetch.NewTool(s.ConcreteConfig(), s.Printer, s.RequesterFactory, s)
+	p.state = s
 
 	hub.RegisterChatCommand(plugin.ChatCommand{
 		Name:    "fetch",
@@ -46,14 +50,12 @@ func (p *Plugin) execute(ctx context.Context, params *plugin.ChatCommandInput) (
 
 	args := params.Args
 	if args == "" {
-		fmt.Fprintln(os.Stdout, "Usage: /fetch <url> [file]")
-		return plugin.NopChatCommandResponse, nil
+		return messagef(usageMessage), nil
 	}
 
 	parts := strings.Fields(args)
 	if len(parts) == 0 {
-		fmt.Fprintln(os.Stdout, "Usage: /fetch <url> [file]")
-		return plugin.NopChatCommandResponse, nil
+		return messagef(usageMessage), nil
 	}
 
 	url := parts[0]
@@ -64,45 +66,31 @@ func (p *Plugin) execute(ctx context.Context, params *plugin.ChatCommandInput) (
 
 	content, err := p.tool.WebFetchEngine(ctx, url, true)
 	if err != nil {
-		fmt.Fprintf(os.Stdout, "Error fetching URL: %v\n", err)
-		return plugin.NopChatCommandResponse, nil
+		return messagef("Error fetching URL: %v", err), nil
 	}
 
 	if filename != "" {
 		if err := os.WriteFile(filename, []byte(content), 0o644); err != nil {
-			fmt.Fprintf(os.Stdout, "Error saving file: %v\n", err)
-			return plugin.NopChatCommandResponse, nil
+			return messagef("Error saving file: %v", err), nil
 		}
-		fmt.Fprintf(os.Stdout, "Content saved to %s\n", filename)
-		return plugin.NopChatCommandResponse, nil
+
+		return &plugin.ChatCommandResponse{Stdout: fmt.Sprintf("Content saved to %s", filename)}, nil
 	}
 
-	if p.checkLess() {
-		stdin := bytes.NewBuffer(nil)
-		stdin.WriteString(content)
+	p.state.ResponseStore.Push(content)
+	return &plugin.ChatCommandResponse{Stdout: content}, nil
+}
 
-		cmd := exec.CommandContext(ctx, "less")
-		cmd.Stdin = stdin
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
+// messagef returns a usage or error message as the command output. Like the /tool error
+// responses, it sets NoLog, because the message is not a result to keep.
+func messagef(format string, args ...any) *plugin.ChatCommandResponse {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, format, args...)
 
-		if err := cmd.Run(); err != nil {
-			fmt.Fprintf(os.Stdout, "Error running less: %v\n", err)
-			fmt.Fprintln(os.Stdout, content)
-		}
-	} else {
-		fmt.Fprintln(os.Stdout, content)
-	}
-
-	return plugin.NopChatCommandResponse, nil
+	return &plugin.ChatCommandResponse{Stdout: sb.String(), NoLog: true}
 }
 
 // outputPath cleans the file argument of /fetch and expands a leading ~ to the home directory.
 func outputPath(arg string) string {
 	return common.ExpandHome(filepath.Clean(arg))
-}
-
-func (p *Plugin) checkLess() bool {
-	_, err := exec.LookPath("less")
-	return err == nil
 }

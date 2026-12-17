@@ -9,9 +9,15 @@ go-magnetar provides a unified CLI interface with the following flags:
 | `-p, --profile <name>` | Use a specific configuration profile. Overrides the profile specified in the config file. |
 | `--skill <name>` | Apply a skill at startup. Loads and activates the specified skill before processing input. |
 | `-f, --file <path>` | Non-interactive mode: read input from file (or stdin if `-`), send to agent, print answer, and exit. Chat commands are not available in this mode. |
+| `-a, --agent <agent>` | Start chat with a selected agent. |
 | `--session <path>` | Load a previously saved conversation session from a JSON file. |
 | `--read-only` | Run in read-only mode. Disables file write operations and shell modifications. |
-| `--enable-timing` | Start with the execution time display on. `/timing on\|off` can still change it during the session. |
+| `--audit-log` | Enable audit logging to file. Creates a timestamped log file in `<config-dir>/logs/` with all agent output. |
+| `--config-dir <path>` | Set the configuration directory. Default: `~/.go-magnetar`. Can also be set via `MAGNETAR_CONFIG_DIR` environment variable. |
+| `<prompt>` | Direct prompt argument(s). When provided, runs in non-interactive mode and executes the prompt(s) as input. Multiple arguments are joined with newlines. |
+| `-d, --daemon` | Run as a background daemon. Requires `--mcp` with `mcp.mode: http` configuration. Starts go-magnetar in detached mode, suitable for long-running server processes. |
+| `--mcp` | Launch in MCP (Model Context Protocol) server mode. For detailed configuration options (stdio/HTTP modes) and usage examples, see [docs/mcp_mode.md](./mcp_mode.md). |
+| `--no-stream` | Disable streaming in TUI. By default, the TUI streams responses in real-time. When this flag is set, responses are displayed only after completion. |
 | `-h, --help` | Show help and exit. |
 | `-v, --version` | Show version information and exit. |
 
@@ -35,6 +41,7 @@ go-magnetar --skill dev-docs -f questions.txt
 
 # Read from stdin
 echo "What is go-magnetar?" | go-magnetar -f -
+cat questions.txt | go-magnetar -f -
 
 # Load a saved session
 go-magnetar --session session.json
@@ -42,12 +49,69 @@ go-magnetar --session session.json
 # Run in read-only mode
 go-magnetar --read-only
 
-# Enable execution time display
-go-magnetar --enable-timing
+# Enable audit logging
+go-magnetar --audit-log
+
+# Combine audit logging with other flags
+go-magnetar -p production --audit-log
+
+# Launch in MCP server mode
+go-magnetar --mcp
+
+# Run as a background daemon (requires mcp.mode: http in config)
+go-magnetar --daemon --mcp
+
+# Direct prompt in daemon mode (requires mcp.mode: http in config)
+go-magnetar --daemon --mcp "What is go-magnetar?"
 
 # Combined flags
 go-magnetar -p production --read-only
+
+# Disable streaming in TUI
+go-magnetar --no-stream
+
+# Use custom config directory
+go-magnetar --config-dir /custom/path
+
+# Set config directory via environment variable
+export MAGNETAR_CONFIG_DIR=/custom/path
+go-magnetar
+
+# Direct prompt arguments
+go-magnetar "What is go-magnetar?"
+
+# Multiple prompt arguments
+go-magnetar "Explain the following concept:" "How does RAG work?"
+
+# Combine with other flags
+go-magnetar -p production "What is the default model?"
+
+# Start chat with a selected agent
+go-magnetar -a gocoder
+
+# Start chat with a selected agent and apply a skill
+go-magnetar -a gocoder --skill dev-docs
+
+# Start chat with a selected agent and use a specific profile
+go-magnetar -a review -p production
 ```
+
+## Direct Prompt Arguments
+
+You can pass prompts directly as command-line arguments without using files or stdin. This is useful for quick one-liners or scripting:
+
+```bash
+# Single prompt
+go-magnetar "What is go-magnetar?"
+
+# Multiple prompts (joined with newlines)
+go-magnetar "Explain the following concept:" "How does RAG work?"
+
+# Combine with flags
+go-magnetar -p production "What is the default model?"
+```
+
+Multiple arguments are joined with newlines and processed as a single input. This mode is non-interactive and behaves similarly to `-f` mode.
 
 ## Non-Interactive Mode
 
@@ -55,12 +119,17 @@ When using `-f` or `--file`, the program reads the input file (or stdin if `-`),
 
 ## Reading from stdin
 
-To read input from stdin, use `-` as the file path:
+Pipe commands to go-magnetar for processing:
 
 ```bash
-echo "What is go-magnetar?" | go-magnetar -f -
-cat questions.txt | go-magnetar -f -
+echo "What is go-magnetar?" | go-magnetar
+cat questions.txt | go-magnetar
+
+# Combine stdin with a prompt (stdin comes before prompt)
+ls -la | go-magnetar "Analyze this directory listing:"
 ```
+
+**Note:** When using pipe mode, the content from stdin is combined with any direct prompt arguments. The stdin content appears first, followed by the prompt(s).
 
 ## Configuration Profiles
 
@@ -80,6 +149,21 @@ profiles:
 go-magnetar -p production
 ```
 
+## Configuration Directory
+
+The configuration directory is where go-magnetar stores its configuration files, skills, and agents. By default, it uses `~/.go-magnetar`, but you can customize it with the `--config-dir` flag or the `MAGNETAR_CONFIG_DIR` environment variable.
+
+```bash
+# Use custom config directory
+go-magnetar --config-dir /custom/path
+
+# Set via environment variable
+export MAGNETAR_CONFIG_DIR=/custom/path
+go-magnetar
+```
+
+All paths for config files, skills, and agents are relative to the configured directory.
+
 ## Sessions
 
 Save conversations to JSON files and restore them later:
@@ -96,10 +180,62 @@ go-magnetar --session /tmp/my-session.json
 
 When the system is in read-only mode, **NO modification operations are allowed** — all such commands and tool calls are automatically rejected.
 
+## Audit Logging
+
+The `--audit-log` flag enables comprehensive audit logging of all agent output to a timestamped file. This is useful for compliance, debugging, and maintaining a record of agent interactions.
+
+### How It Works
+
+When audit logging is enabled:
+
+1. A `logs/` directory is created under the configuration directory (if it doesn't exist)
+2. All agent output is written to a log file with a timestamp in the filename
+3. Output is duplicated to both the terminal/TUI and the log file using a multi-printer
+4. Works in both interactive and non-interactive modes
+
+### Log File Location
+
+Log files are stored at:
+
+```
+<config-dir>/logs/log-YYYY-MM-DD-HH-MM.log
+```
+
+For example:
+- Default config: `~/.go-magnetar/logs/log-2025-07-15-14-30.log`
+- Custom config: `/custom/path/logs/log-2025-07-15-14-30.log`
+
+### Usage Examples
+
+```bash
+# Enable audit logging in interactive mode
+go-magnetar --audit-log
+
+# Enable audit logging in non-interactive mode
+go-magnetar --audit-log -f input.txt
+
+# Combine with profile selection
+go-magnetar -p production --audit-log
+
+# Use with custom config directory
+go-magnetar --config-dir /custom/path --audit-log
+```
+
+### What Gets Logged
+
+The audit log captures all agent output, including:
+- User prompts and queries
+- Agent responses and explanations
+- Tool calls and their results
+- Error messages and warnings
+- System messages and status updates
+
+This provides a complete record of the agent's activity for review and analysis.
+
 ## Skills
 
 Skills allow you to customize the agent's behavior by applying specialized instructions at startup. Skills are loaded from two locations:
-- **User skills**: `~/.go-magnetar/skills/` — global skills
+- **User skills**: `<config-dir>/skills/` — global skills
 - **Project skills**: `{current_dir}/.go-magnetar/skills/` — project-specific skills (takes priority)
 
 ### Apply Skill at Startup
@@ -115,6 +251,11 @@ go-magnetar --skill dev-docs -f input.txt
 
 # Combine with profile selection
 go-magnetar -p production --skill dev-docs -f input.txt
+
+# Combine with custom config directory
+go-magnetar --config-dir /custom/path --skill dev-docs
 ```
 
-The skill is applied before any other processing and becomes part of the agent's context for the session.
+## MCP Server Mode
+
+When launching with the `--mcp` flag, go-magnetar starts a Model Context Protocol (MCP) server. For detailed information about MCP modes (stdio/HTTP), configuration, and client integration, see [docs/mcp_mode.md](./mcp_mode.md).

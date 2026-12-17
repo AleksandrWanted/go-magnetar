@@ -1,0 +1,329 @@
+package flow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/wmentor/go-magnetar/internal/printer"
+)
+
+const (
+	defaultMaxTransitions = 10
+	maxContextEntries     = 50
+)
+
+// Engine executes a flow by managing tasks and transitions.
+type Engine struct {
+	flow           *Flow
+	tasks          map[string]*Task
+	agentStore     AgentAdapter
+	printer        printer.Printer
+	maxTransitions int
+	stuckTasks     []string
+	// taskCounter is safe for single-goroutine use only.
+	// The engine assumes sequential execution.
+	taskCounter int
+}
+
+// NewEngine creates a new flow engine.
+func NewEngine(flow *Flow, agentStore AgentAdapter, p printer.Printer) *Engine {
+	maxTrans := flow.MaxTransitionsPerRule
+	if maxTrans == 0 {
+		maxTrans = defaultMaxTransitions
+	}
+
+	return &Engine{
+		flow:           flow,
+		tasks:          make(map[string]*Task),
+		agentStore:     agentStore,
+		printer:        p,
+		maxTransitions: maxTrans,
+	}
+}
+
+// Run executes the flow starting with an initial task.
+func (e *Engine) Run(ctx context.Context, initialInput string) error {
+	// Create initial task using the counter for unique ID generation
+	e.taskCounter++
+	initialTask := &Task{
+		ID:               fmt.Sprintf("task-%d", e.taskCounter),
+		Type:             e.flow.Name, // Use flow name as initial task type
+		State:            "new",
+		Description:      initialInput,
+		Context:          []ContextEntry{},
+		TransitionCounts: make(map[string]int),
+	}
+
+	e.tasks[initialTask.ID] = initialTask
+
+	// Execution loop
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		// Find active task (not done/aborted/stuck)
+		activeTask := e.findActiveTask()
+		if activeTask == nil {
+			// No active tasks, flow complete
+			if len(e.stuckTasks) > 0 {
+				return fmt.Errorf("flow completed with %d stuck task(s): %s", len(e.stuckTasks), strings.Join(e.stuckTasks, ", "))
+			}
+			return nil
+		}
+
+		// Find transition for task
+		transition := e.findTransition(activeTask)
+		if transition == nil {
+			// No transition found, mark task as completed (terminal state)
+			activeTask.State = "completed"
+			continue
+		}
+
+		// Check transition limit (stuck detection)
+		if err := e.checkTransitionLimit(activeTask, transition); err != nil {
+			if errors.Is(err, ErrTaskStuck) {
+				e.stuckTasks = append(e.stuckTasks, activeTask.ID)
+				e.printer.Error("task stuck in transition loop", "task_id", activeTask.ID, "type", activeTask.Type, "state", activeTask.State)
+				continue
+			}
+			return err
+		}
+
+		// Execute task
+		if err := e.executeTask(ctx, activeTask, transition); err != nil {
+			return fmt.Errorf("execute task %s: %w", activeTask.ID, err)
+		}
+	}
+}
+
+// CreateTask creates a new task within the flow.
+// Called by task_create tool to dynamically add tasks during flow execution.
+func (e *Engine) CreateTask(taskType, description, state string) (string, error) {
+	if taskType == "" {
+		return "", errors.New("task_type is required")
+	}
+	if description == "" {
+		return "", errors.New("description is required")
+	}
+
+	// Default state to "new" if empty
+	if state == "" {
+		state = "new"
+	}
+
+	// Generate unique task ID
+	e.taskCounter++
+	taskID := fmt.Sprintf("task-%d", e.taskCounter)
+
+	task := &Task{
+		ID:               taskID,
+		Type:             taskType,
+		State:            state,
+		Description:      description,
+		Context:          []ContextEntry{},
+		TransitionCounts: make(map[string]int),
+	}
+
+	e.tasks[taskID] = task
+
+	return taskID, nil
+}
+
+// ChangeState is called by task_state tool to update task state.
+func (e *Engine) ChangeState(taskID, newState string, contextData string) error {
+	task, ok := e.tasks[taskID]
+	if !ok {
+		return fmt.Errorf("task not found: %s", taskID)
+	}
+
+	task.State = newState
+
+	// Add context data if provided
+	if contextData != "" {
+		// Trim old entries if context is at capacity
+		if len(task.Context) >= maxContextEntries {
+			task.Context = task.Context[len(task.Context)-maxContextEntries+1:]
+		}
+		task.Context = append(task.Context, ContextEntry{
+			Source: "task_state",
+			Data:   contextData,
+		})
+	}
+
+	return nil
+}
+
+// findActiveTask finds a task that is not aborted, stuck, or completed.
+// If task_types is defined, tasks are prioritized by their type's position in the list.
+// Otherwise, tasks are selected in alphabetical order by ID.
+func (e *Engine) findActiveTask() *Task {
+	if len(e.flow.TaskTypes) == 0 {
+		// Legacy logic: alphabetical order by ID
+		return e.findActiveTaskLegacy()
+	}
+
+	// New logic: prioritize by task type
+	var bestTask *Task
+	bestPriority := -1
+
+	for _, task := range e.tasks {
+		if task.State == "aborted" || task.State == "stuck" || task.State == "completed" {
+			continue
+		}
+
+		priority := e.getTaskPriority(task.Type)
+
+		if bestTask == nil || priority < bestPriority || (priority == bestPriority && task.ID < bestTask.ID) {
+			bestTask = task
+			bestPriority = priority
+		}
+	}
+
+	return bestTask
+}
+
+// findActiveTaskLegacy finds an active task using the legacy alphabetical ordering.
+func (e *Engine) findActiveTaskLegacy() *Task {
+	// Collect and sort task IDs for deterministic ordering
+	ids := make([]string, 0, len(e.tasks))
+	for id := range e.tasks {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	for _, id := range ids {
+		task := e.tasks[id]
+		if task.State != "aborted" && task.State != "stuck" && task.State != "completed" {
+			return task
+		}
+	}
+	return nil
+}
+
+// getTaskPriority returns the priority of a task type based on its position in task_types.
+// Returns 0 if the type is not in task_types (highest priority).
+func (e *Engine) getTaskPriority(taskType string) int {
+	for i, t := range e.flow.TaskTypes {
+		if t == taskType {
+			return i
+		}
+	}
+	return 0
+}
+
+// GetTasksByType returns all completed tasks of the specified type, sorted by ID.
+func (e *Engine) GetTasksByType(taskType string) []*Task {
+	var result []*Task
+	for _, task := range e.tasks {
+		if task.Type == taskType && task.State == "completed" {
+			result = append(result, task)
+		}
+	}
+	// Sort by ID for deterministic output
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].ID < result[j].ID
+	})
+	return result
+}
+
+// findTransition finds a matching transition for a task based on task_type and state.
+func (e *Engine) findTransition(task *Task) *Transition {
+	for i := range e.flow.Transitions {
+		t := &e.flow.Transitions[i]
+		if t.TaskType == task.Type && t.State == task.State {
+			return t
+		}
+	}
+	return nil
+}
+
+// checkTransitionLimit checks if a task has exceeded its transition limit.
+func (e *Engine) checkTransitionLimit(task *Task, transition *Transition) error {
+	key := fmt.Sprintf("%s:%s:%s", task.Type, task.State, transition.Agent)
+	task.TransitionCounts[key]++
+
+	limit := transition.MaxTransitions
+	if limit == 0 {
+		limit = e.maxTransitions
+	}
+
+	if task.TransitionCounts[key] > limit {
+		task.State = "stuck"
+		return ErrTaskStuck
+	}
+
+	return nil
+}
+
+// executeTask runs a single task by launching the appropriate agent.
+func (e *Engine) executeTask(ctx context.Context, task *Task, transition *Transition) error {
+	// Get agent from store
+	agent, err := e.agentStore.Get(transition.Agent)
+	if err != nil {
+		return fmt.Errorf("get agent %s: %w", transition.Agent, err)
+	}
+
+	// Build prompt from transition.prompt with placeholders replaced
+	prompt := e.buildPrompt(task, transition.Prompt)
+
+	e.printer.Info("executing task", "task_id", task.ID, "agent", transition.Agent, "state", task.State)
+
+	// Create context with engine and taskID for task_state tool
+	ctx = ContextWithEngine(ctx, e, task.ID)
+
+	// Show the running agent name in the TUI spinner while the agent works
+	e.printer.SetActivity(transition.Agent)
+	defer e.printer.SetActivity("")
+
+	// Call agent
+	response, err := agent.Ask(ctx, prompt)
+	if err != nil {
+		return fmt.Errorf("agent ask: %w", err)
+	}
+
+	// Add agent response to task context
+	// Trim old entries if context is at capacity
+	if len(task.Context) >= maxContextEntries {
+		task.Context = task.Context[len(task.Context)-maxContextEntries+1:]
+	}
+	task.Context = append(task.Context, ContextEntry{
+		Source: transition.Agent,
+		Data:   response,
+	})
+
+	return nil
+}
+
+// buildPrompt replaces placeholders in the transition prompt with task data.
+func (e *Engine) buildPrompt(task *Task, template string) string {
+	result := template
+
+	// Replace {{task.description}}
+	result = strings.ReplaceAll(result, "{{task.description}}", task.Description)
+
+	// Replace {{task.state}}
+	result = strings.ReplaceAll(result, "{{task.state}}", task.State)
+
+	// Replace {{task.type}}
+	result = strings.ReplaceAll(result, "{{task.type}}", task.Type)
+
+	// Replace {{task.context}} with formatted context
+	if len(task.Context) > 0 {
+		var sb strings.Builder
+		sb.WriteString("Task context:\n\n")
+		for i, entry := range task.Context {
+			fmt.Fprintf(&sb, "%d. **%s**: %s\n", i+1, entry.Source, entry.Data)
+		}
+		result = strings.ReplaceAll(result, "{{task.context}}", sb.String())
+	} else {
+		result = strings.ReplaceAll(result, "{{task.context}}", "")
+	}
+
+	return result
+}

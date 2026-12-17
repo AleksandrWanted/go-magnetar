@@ -12,8 +12,7 @@ import (
 
 	"github.com/pkg/errors"
 
-	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
+	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
 	"github.com/wmentor/go-magnetar/internal/tools"
 )
@@ -29,13 +28,13 @@ type GitLabTreeParams struct {
 
 // Tool provides gitlab_tree operation as LLM tool.
 type Tool struct {
-	cfg           *config.Config
+	cfg           plugin.Config
 	printer       printer.Printer
-	clientFactory requester.ClientFactory
+	clientFactory plugin.ClientFactory
 }
 
 // New creates a new Tool instance.
-func New(cfg *config.Config, p printer.Printer, clientFactory requester.ClientFactory) *Tool {
+func New(cfg plugin.Config, p printer.Printer, clientFactory plugin.ClientFactory) *Tool {
 	return &Tool{
 		cfg:           cfg,
 		printer:       p,
@@ -75,7 +74,7 @@ func (t *Tool) Exec(ctx context.Context, params *GitLabTreeParams) (any, error) 
 
 	// Build API URL
 	apiURL := fmt.Sprintf("%s/api/v4/projects/%s/repository/tree?ref=%s",
-		t.cfg.String("gitlab.base_url"), encodedProjectPath, branch)
+		t.cfg.String("gitlab.base_url"), encodedProjectPath, url.QueryEscape(branch))
 
 	// Add path parameter if specified
 	if params.Path != "" {

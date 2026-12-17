@@ -13,8 +13,6 @@ import (
 
 	"github.com/pkg/errors"
 
-	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
 	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
 )
@@ -66,15 +64,15 @@ type ReleaseParams struct {
 
 // GitHubTools provides GitHub repository fetching as an LLM tool.
 type GitHubTools struct {
-	cfg           *config.Config
+	cfg           plugin.Config
 	printer       printer.Printer
-	clientFactory requester.ClientFactory
+	clientFactory plugin.ClientFactory
 	state         *plugin.State
 	enabled       bool
 }
 
 // New creates a new GitHubTools instance.
-func New(cfg *config.Config, p printer.Printer, clientFactory requester.ClientFactory, state *plugin.State) *GitHubTools {
+func New(cfg plugin.Config, p printer.Printer, clientFactory plugin.ClientFactory, state *plugin.State) *GitHubTools {
 	return &GitHubTools{
 		cfg:           cfg,
 		printer:       p,
@@ -112,7 +110,7 @@ func parseGitHubRepoURL(repoURL string) (string, string, error) {
 }
 
 // FetchRepository fetches GitHub repository information and returns Markdown content.
-func (g *GitHubTools) FetchRepository(repo string) (string, error) {
+func (g *GitHubTools) FetchRepository(ctx context.Context, repo string) (string, error) {
 	if !g.enabled {
 		return "", errors.New("github tool is disabled")
 	}
@@ -124,7 +122,7 @@ func (g *GitHubTools) FetchRepository(repo string) (string, error) {
 
 	g.printer.ToolCall(printer.IconSearch, "github_repo", "repo", repo)
 
-	ctx, cancel := context.WithTimeout(context.Background(), githubDefaultTimeout)
+	ctx, cancel := context.WithTimeout(ctx, githubDefaultTimeout)
 	defer cancel()
 
 	// Fetch repository details
@@ -168,7 +166,7 @@ func (g *GitHubTools) FetchRepository(repo string) (string, error) {
 	}
 
 	// Fetch README
-	readmeContent, err := g.fetchReadme(owner, repoName)
+	readmeContent, err := g.fetchReadme(ctx, owner, repoName)
 	if err != nil {
 		g.printer.ToolCall(printer.IconError, "github_repo: failed to fetch README", "repo", repo, "err", err)
 		// Continue without README
@@ -280,14 +278,14 @@ type SecurityAdvisory struct {
 	} `json:"cvss"`
 }
 
-func (g *GitHubTools) FetchAdvisory(advisoryID string) (string, error) {
+func (g *GitHubTools) FetchAdvisory(ctx context.Context, advisoryID string) (string, error) {
 	if !g.enabled {
 		return "", errors.New("github tool is disabled")
 	}
 
 	g.printer.ToolCall(printer.IconSearch, "github_advisory", "advisory", advisoryID)
 
-	ctx, cancel := context.WithTimeout(context.Background(), githubDefaultTimeout)
+	ctx, cancel := context.WithTimeout(ctx, githubDefaultTimeout)
 	defer cancel()
 
 	apiURL := fmt.Sprintf("https://api.github.com/advisories/%s", advisoryID)
@@ -370,7 +368,7 @@ func (g *GitHubTools) formatAdvisoryMarkdown(advisory *SecurityAdvisory) string 
 	return sb.String()
 }
 
-func (g *GitHubTools) FetchRepoAdvisories(repo string) (string, error) {
+func (g *GitHubTools) FetchRepoAdvisories(ctx context.Context, repo string) (string, error) {
 	if !g.enabled {
 		return "", errors.New("github tool is disabled")
 	}
@@ -382,7 +380,7 @@ func (g *GitHubTools) FetchRepoAdvisories(repo string) (string, error) {
 
 	g.printer.ToolCall(printer.IconSearch, "github_repo_advisories", "repo", repo)
 
-	ctx, cancel := context.WithTimeout(context.Background(), githubDefaultTimeout)
+	ctx, cancel := context.WithTimeout(ctx, githubDefaultTimeout)
 	defer cancel()
 
 	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/security-advisories", owner, repoName)
@@ -440,8 +438,8 @@ func (g *GitHubTools) formatRepoAdvisoriesMarkdown(advisories []SecurityAdvisory
 	return sb.String()
 }
 
-func (g *GitHubTools) fetchReadme(owner string, repo string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), githubDefaultTimeout)
+func (g *GitHubTools) fetchReadme(ctx context.Context, owner string, repo string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, githubDefaultTimeout)
 	defer cancel()
 
 	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/readme", owner, repo)
@@ -519,9 +517,13 @@ func (g *GitHubTools) fetchReadme(owner string, repo string) (string, error) {
 }
 
 // FetchFile fetches a file from GitHub repository.
-func (g *GitHubTools) FetchFile(repo string, branch string, file string) (string, error) {
+func (g *GitHubTools) FetchFile(ctx context.Context, repo string, branch string, file string) (string, error) {
 	if !g.enabled {
 		return "", errors.New("github tool is disabled")
+	}
+
+	if strings.TrimSpace(file) == "" {
+		return "", errors.New("github_file: file path must not be empty")
 	}
 
 	owner, repoName, err := parseGitHubRepoURL(repo)
@@ -535,7 +537,7 @@ func (g *GitHubTools) FetchFile(repo string, branch string, file string) (string
 
 	g.printer.ToolCall(printer.IconSearch, "github_file", "repo", repo, "branch", branch, "file", file)
 
-	ctx, cancel := context.WithTimeout(context.Background(), githubDefaultTimeout)
+	ctx, cancel := context.WithTimeout(ctx, githubDefaultTimeout)
 	defer cancel()
 
 	// URL-encode the file path
@@ -600,7 +602,7 @@ func (g *GitHubTools) FetchFile(repo string, branch string, file string) (string
 }
 
 // FetchTree lists repository contents at the root or specified path.
-func (g *GitHubTools) FetchTree(repo string, branch string, path string) (string, error) {
+func (g *GitHubTools) FetchTree(ctx context.Context, repo string, branch string, path string) (string, error) {
 	if !g.enabled {
 		return "", errors.New("github tool is disabled")
 	}
@@ -616,7 +618,7 @@ func (g *GitHubTools) FetchTree(repo string, branch string, path string) (string
 
 	g.printer.ToolCall(printer.IconSearch, "github_tree", "repo", repo, "branch", branch, "path", path)
 
-	ctx, cancel := context.WithTimeout(context.Background(), githubDefaultTimeout)
+	ctx, cancel := context.WithTimeout(ctx, githubDefaultTimeout)
 	defer cancel()
 
 	// Build API URL
@@ -713,6 +715,10 @@ func (g *GitHubTools) formatTreeMarkdown(files []struct {
 
 // fetchWithHeaders performs an HTTP request with GitHub API headers.
 func (g *GitHubTools) fetchWithHeaders(ctx context.Context, method string, apiURL string) (*http.Response, error) { //nolint:unparam // ok.
+	if baseURL := g.cfg.String("github.base_url"); baseURL != "" {
+		apiURL = strings.Replace(apiURL, "https://api.github.com", baseURL, 1)
+	}
+
 	req, err := http.NewRequestWithContext(ctx, method, apiURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("github: failed to create request for %q: %w", apiURL, err)
@@ -721,10 +727,6 @@ func (g *GitHubTools) fetchWithHeaders(ctx context.Context, method string, apiUR
 	req.Header.Set("Authorization", "Bearer "+g.cfg.String("github.api_key"))
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2026-03-10")
-
-	if g.cfg.String("github.base_url") != "" {
-		apiURL = strings.Replace(apiURL, "https://api.github.com", g.cfg.String("github.base_url"), 1)
-	}
 
 	client := g.clientFactory.Get()
 	defer g.clientFactory.Put(client)
@@ -737,7 +739,7 @@ func (g *GitHubTools) fetchWithHeaders(ctx context.Context, method string, apiUR
 	return resp, nil
 }
 
-func (g *GitHubTools) FetchIssue(repo string, issueNum string) (string, error) {
+func (g *GitHubTools) FetchIssue(ctx context.Context, repo string, issueNum string) (string, error) {
 	if !g.enabled {
 		return "", errors.New("github tool is disabled")
 	}
@@ -748,12 +750,12 @@ func (g *GitHubTools) FetchIssue(repo string, issueNum string) (string, error) {
 	}
 
 	if strings.HasPrefix(issueNum, "GHSA-") {
-		return g.FetchAdvisory(issueNum)
+		return g.FetchAdvisory(ctx, issueNum)
 	}
 
 	g.printer.ToolCall(printer.IconSearch, "github_issue", "repo", repo, "issue", issueNum)
 
-	ctx, cancel := context.WithTimeout(context.Background(), githubDefaultTimeout)
+	ctx, cancel := context.WithTimeout(ctx, githubDefaultTimeout)
 	defer cancel()
 
 	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/issues/%s", owner, repoName, issueNum)
@@ -941,7 +943,7 @@ func (g *GitHubTools) formatIssueMarkdown(issueData *struct {
 	return sb.String()
 }
 
-func (g *GitHubTools) FetchMilestone(repo string, milestoneNum string) (string, error) {
+func (g *GitHubTools) FetchMilestone(ctx context.Context, repo string, milestoneNum string) (string, error) {
 	if !g.enabled {
 		return "", errors.New("github tool is disabled")
 	}
@@ -953,7 +955,7 @@ func (g *GitHubTools) FetchMilestone(repo string, milestoneNum string) (string, 
 
 	g.printer.ToolCall(printer.IconSearch, "github_milestone", "repo", repo, "milestone", milestoneNum)
 
-	ctx, cancel := context.WithTimeout(context.Background(), githubDefaultTimeout)
+	ctx, cancel := context.WithTimeout(ctx, githubDefaultTimeout)
 	defer cancel()
 
 	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/milestones/%s", owner, repoName, milestoneNum)
@@ -1019,7 +1021,7 @@ func (g *GitHubTools) FetchMilestone(repo string, milestoneNum string) (string, 
 		HTMLURL   string `json:"html_url"`
 	}
 
-	issuesURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/issues?state=all&milestone=%s", owner, repoName, milestoneNum)
+	issuesURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/issues?state=all&milestone=%s&per_page=100", owner, repoName, milestoneNum)
 	respIssues, err := g.fetchWithHeaders(ctx, http.MethodGet, issuesURL)
 	if err != nil {
 		g.printer.ToolCall(printer.IconError, "github_milestone: failed to fetch issues", "err", err)
@@ -1234,7 +1236,7 @@ type PullRequest struct {
 }
 
 // FetchPullRequest fetches a GitHub pull request with all its details including files, comments, and reviews.
-func (g *GitHubTools) FetchPullRequest(repo string, prNum string) (string, error) {
+func (g *GitHubTools) FetchPullRequest(ctx context.Context, repo string, prNum string) (string, error) {
 	if !g.enabled {
 		return "", errors.New("github tool is disabled")
 	}
@@ -1246,7 +1248,7 @@ func (g *GitHubTools) FetchPullRequest(repo string, prNum string) (string, error
 
 	g.printer.ToolCall(printer.IconSearch, "github_pull_request", "repo", repo, "pr", prNum)
 
-	ctx, cancel := context.WithTimeout(context.Background(), githubDefaultTimeout)
+	ctx, cancel := context.WithTimeout(ctx, githubDefaultTimeout)
 	defer cancel()
 
 	// Fetch PR details
@@ -1609,7 +1611,7 @@ type Release struct {
 }
 
 // FetchRelease fetches a GitHub release by tag name and returns its details in Markdown format.
-func (g *GitHubTools) FetchRelease(repo string, tag string) (string, error) {
+func (g *GitHubTools) FetchRelease(ctx context.Context, repo string, tag string) (string, error) {
 	if !g.enabled {
 		return "", errors.New("github tool is disabled")
 	}
@@ -1621,7 +1623,7 @@ func (g *GitHubTools) FetchRelease(repo string, tag string) (string, error) {
 
 	g.printer.ToolCall(printer.IconSearch, "github_release_info", "repo", repo, "tag", tag)
 
-	ctx, cancel := context.WithTimeout(context.Background(), githubDefaultTimeout)
+	ctx, cancel := context.WithTimeout(ctx, githubDefaultTimeout)
 	defer cancel()
 
 	// GitHub API uses /releases/tags/{tag} endpoint
@@ -1693,7 +1695,10 @@ func (g *GitHubTools) Exec(ctx context.Context, params *RepositoryParams) (any, 
 	if !g.enabled {
 		return nil, errors.New("github tool is disabled")
 	}
-	return g.FetchRepository(params.Repo)
+	if params == nil {
+		return nil, errors.New("invalid params for github")
+	}
+	return g.FetchRepository(ctx, params.Repo)
 }
 
 // ExecFile executes the github_file tool and returns the result.
@@ -1704,7 +1709,7 @@ func (g *GitHubTools) ExecFile(ctx context.Context, params *FileParams) (any, er
 	if params == nil {
 		return nil, errors.New("invalid params for github_file")
 	}
-	return g.FetchFile(params.Repo, params.Branch, params.File)
+	return g.FetchFile(ctx, params.Repo, params.Branch, params.File)
 }
 
 // ExecTree executes the github_tree tool and returns the result.
@@ -1715,7 +1720,7 @@ func (g *GitHubTools) ExecTree(ctx context.Context, params *TreeParams) (any, er
 	if params == nil {
 		return nil, errors.New("invalid params for github_tree")
 	}
-	return g.FetchTree(params.Repo, params.Branch, params.Path)
+	return g.FetchTree(ctx, params.Repo, params.Branch, params.Path)
 }
 
 // ExecIssue executes the github_issue tool and returns the result.
@@ -1726,7 +1731,7 @@ func (g *GitHubTools) ExecIssue(ctx context.Context, params *IssueParams) (any, 
 	if params == nil {
 		return nil, errors.New("invalid params for github_issue")
 	}
-	return g.FetchIssue(params.Repo, params.Issue)
+	return g.FetchIssue(ctx, params.Repo, params.Issue)
 }
 
 // ExecMilestone executes the github_milestone tool and returns the result.
@@ -1737,7 +1742,7 @@ func (g *GitHubTools) ExecMilestone(ctx context.Context, params *MilestoneParams
 	if params == nil {
 		return nil, errors.New("invalid params for github_milestone")
 	}
-	return g.FetchMilestone(params.Repo, params.Milestone)
+	return g.FetchMilestone(ctx, params.Repo, params.Milestone)
 }
 
 // ExecPullRequest executes the github_pull_request tool and returns the result.
@@ -1748,7 +1753,174 @@ func (g *GitHubTools) ExecPullRequest(ctx context.Context, params *PullRequestPa
 	if params == nil {
 		return nil, errors.New("invalid params for github_pull_request")
 	}
-	return g.FetchPullRequest(params.Repo, params.PR)
+	return g.FetchPullRequest(ctx, params.Repo, params.PR)
+}
+
+// ExecOpenIssues executes the github_open_issues tool and returns the result.
+func (g *GitHubTools) ExecOpenIssues(ctx context.Context, repo string) (any, error) {
+	if !g.enabled {
+		return nil, errors.New("github tool is disabled")
+	}
+	return g.FetchOpenIssues(ctx, repo)
+}
+
+// PullRequestListItem represents a single PR item in the list response.
+type PullRequestListItem struct {
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+	User   struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	Title   string `json:"title"`
+	Body    string `json:"body"`
+	Created string `json:"created_at"`
+}
+
+// IssueListItem represents a single issue item in the list response.
+type IssueListItem struct {
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+	User   struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	Title   string `json:"title"`
+	Body    string `json:"body"`
+	Created string `json:"created_at"`
+	State   string `json:"state"`
+}
+
+// FetchPullRequestsList fetches a list of open pull requests for a repository.
+func (g *GitHubTools) FetchPullRequestsList(ctx context.Context, repo string) (string, error) { //nolint:dupl // ok.
+	if !g.enabled {
+		return "", errors.New("github tool is disabled")
+	}
+
+	owner, repoName, err := parseGitHubRepoURL(repo)
+	if err != nil {
+		return "", fmt.Errorf("github_pull_requests_list: failed to parse repository URL: %w", err)
+	}
+
+	g.printer.ToolCall(printer.IconSearch, "github_pull_requests_list", "repo", repo)
+
+	ctx, cancel := context.WithTimeout(ctx, githubDefaultTimeout)
+	defer cancel()
+
+	// Fetch open PRs, sorted by created_at descending
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/pulls?state=open&sort=created&direction=desc", owner, repoName)
+
+	resp, err := g.fetchWithHeaders(ctx, http.MethodGet, apiURL)
+	if err != nil {
+		return "", fmt.Errorf("github_pull_requests_list: failed to fetch PRs: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("github_pull_requests_list: PRs endpoint returned status %d: %s", resp.StatusCode, string(body))
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("github_pull_requests_list: failed to read response body: %w", err)
+	}
+
+	var prs []PullRequestListItem
+	if err := json.Unmarshal(body, &prs); err != nil {
+		return "", fmt.Errorf("github_pull_requests_list: failed to parse response: %w", err)
+	}
+
+	return g.formatPullRequestsListMarkdown(prs), nil
+}
+
+// formatPullRequestsListMarkdown formats the list of PRs as Markdown.
+func (g *GitHubTools) formatPullRequestsListMarkdown(prs []PullRequestListItem) string {
+	var sb strings.Builder
+
+	fmt.Fprintf(&sb, "# Pull Requests\n\n")
+
+	if len(prs) == 0 {
+		fmt.Fprintf(&sb, "No open pull requests found.\n\n")
+		return sb.String()
+	}
+
+	fmt.Fprintf(&sb, "**Total Open PRs:** %d\n\n", len(prs))
+	sb.WriteString("| PR | Title | Author | Created |\n")
+	sb.WriteString("|----|-------|--------|----------|\n")
+
+	for _, pr := range prs {
+		fmt.Fprintf(&sb, "| [#%d](%s) | %s | @%s | %s |\n", pr.Number, pr.URL, pr.Title, pr.User.Login, pr.Created)
+	}
+
+	sb.WriteString("\n")
+
+	return sb.String()
+}
+
+// FetchOpenIssues fetches a list of open issues for a repository, sorted by newest first.
+func (g *GitHubTools) FetchOpenIssues(ctx context.Context, repo string) (string, error) { //nolint:dupl // ok.
+	if !g.enabled {
+		return "", errors.New("github tool is disabled")
+	}
+
+	owner, repoName, err := parseGitHubRepoURL(repo)
+	if err != nil {
+		return "", fmt.Errorf("github_open_issues: failed to parse repository URL: %w", err)
+	}
+
+	g.printer.ToolCall(printer.IconSearch, "github_open_issues", "repo", repo)
+
+	ctx, cancel := context.WithTimeout(ctx, githubDefaultTimeout)
+	defer cancel()
+
+	// Fetch open issues, sorted by created_at descending (newest first)
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/issues?state=open&sort=created&direction=desc", owner, repoName)
+
+	resp, err := g.fetchWithHeaders(ctx, http.MethodGet, apiURL)
+	if err != nil {
+		return "", fmt.Errorf("github_open_issues: failed to fetch issues: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("github_open_issues: issues endpoint returned status %d: %s", resp.StatusCode, string(body))
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("github_open_issues: failed to read response body: %w", err)
+	}
+
+	var issues []IssueListItem
+	if err := json.Unmarshal(body, &issues); err != nil {
+		return "", fmt.Errorf("github_open_issues: failed to parse response: %w", err)
+	}
+
+	return g.formatOpenIssuesListMarkdown(issues), nil
+}
+
+// formatOpenIssuesListMarkdown formats the list of issues as Markdown.
+func (g *GitHubTools) formatOpenIssuesListMarkdown(issues []IssueListItem) string {
+	var sb strings.Builder
+
+	fmt.Fprintf(&sb, "# Open Issues\n\n")
+
+	if len(issues) == 0 {
+		fmt.Fprintf(&sb, "No open issues found.\n\n")
+		return sb.String()
+	}
+
+	fmt.Fprintf(&sb, "**Total Open Issues:** %d\n\n", len(issues))
+	sb.WriteString("| Issue | Title | Author | Created |\n")
+	sb.WriteString("|-------|-------|--------|----------|\n")
+
+	for _, issue := range issues {
+		fmt.Fprintf(&sb, "| [#%d](%s) | %s | @%s | %s |\n", issue.Number, issue.URL, issue.Title, issue.User.Login, issue.Created)
+	}
+
+	sb.WriteString("\n")
+
+	return sb.String()
 }
 
 // ExecRelease executes the github_release_info tool and returns the result.
@@ -1759,5 +1931,5 @@ func (g *GitHubTools) ExecRelease(ctx context.Context, params *ReleaseParams) (a
 	if params == nil {
 		return nil, errors.New("invalid params for github_release_info")
 	}
-	return g.FetchRelease(params.Repo, params.Tag)
+	return g.FetchRelease(ctx, params.Repo, params.Tag)
 }

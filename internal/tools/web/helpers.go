@@ -16,6 +16,8 @@ var (
 	errNotGitHubMilestoneURL = errors.New("not a GitHub milestone URL")
 	errNotGitHubPRURL        = errors.New("not a GitHub pull request URL")
 	errNotGitHubReleaseURL   = errors.New("not a GitHub release URL")
+	errNotGitHubPRsURL       = errors.New("not a GitHub pull requests list URL")
+	errNotGitHubIssuesURL    = errors.New("not a GitHub issues list URL")
 )
 
 // Patterns for the path of a github.com URL (see githubURLPath).
@@ -31,6 +33,10 @@ var (
 	// Matches /{owner}/{repo}/pull/{number} optionally followed by /files or /commits.
 	// This ensures it's a PR URL with explicit number, not just /pull/ as part of repo name.
 	githubPRPathRe = regexp.MustCompile(`^/([^/]+)/([^/]+)/pull/(\d+)(?:/(files|commits))?$`)
+	// Matches /{owner}/{repo}/pulls (list of pull requests).
+	githubPRsPathRe = regexp.MustCompile(`^/([^/]+)/([^/]+)/pulls$`)
+	// Matches /{owner}/{repo}/issues (list of issues).
+	githubIssuesPathRe = regexp.MustCompile(`^/([^/]+)/([^/]+)/issues$`)
 )
 
 // IsGitHubPullRequestURL checks if the URL is likely a GitHub PR URL.
@@ -190,9 +196,103 @@ func ExtractGitHubPullRequestURL(rawURL string) (string, string, string, error) 
 	return "", "", "", errNotGitHubPRURL
 }
 
-func ExtractGitHubAdvisoryURL(url string) (string, error) {
-	if strings.Contains(url, "/advisories/") {
-		parts := strings.Split(url, "/advisories/")
+// IsGitHubPullRequestsURL checks if the URL is a list of GitHub pull requests.
+func IsGitHubPullRequestsURL(rawURL string) bool {
+	if !strings.Contains(rawURL, "github.com/") {
+		return false
+	}
+
+	// Parse URL
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+
+	path := strings.TrimPrefix(parsed.Path, "/")
+	parts := strings.Split(path, "/")
+
+	// Expected structure: [owner, repo, pulls]
+	if len(parts) < 3 {
+		return false
+	}
+
+	// Check that parts[2] is exactly "pulls"
+	if parts[2] != "pulls" {
+		return false
+	}
+
+	// Ensure there's no path after /pulls
+	if len(parts) > 3 {
+		return false
+	}
+
+	return true
+}
+
+// ExtractGitHubPullRequestsURL extracts owner and repo from GitHub pull requests list URL.
+func ExtractGitHubPullRequestsURL(rawURL string) (string, string, error) {
+	path, err := githubURLPath(rawURL)
+	if err != nil {
+		return "", "", err
+	}
+
+	matches := githubPRsPathRe.FindStringSubmatch(path)
+	if matches != nil {
+		return matches[1], matches[2], nil
+	}
+	return "", "", errNotGitHubPRsURL
+}
+
+// IsGitHubIssuesURL checks if the URL is a list of GitHub issues.
+func IsGitHubIssuesURL(rawURL string) bool {
+	if !strings.Contains(rawURL, "github.com/") {
+		return false
+	}
+
+	// Parse URL
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+
+	path := strings.TrimPrefix(parsed.Path, "/")
+	parts := strings.Split(path, "/")
+
+	// Expected structure: [owner, repo, issues]
+	if len(parts) < 3 {
+		return false
+	}
+
+	// Check that parts[2] is exactly "issues"
+	if parts[2] != "issues" {
+		return false
+	}
+
+	// Ensure there's no path after /issues
+	if len(parts) > 3 {
+		return false
+	}
+
+	return true
+}
+
+// ExtractGitHubIssuesURL extracts owner and repo from GitHub issues list URL.
+func ExtractGitHubIssuesURL(rawURL string) (string, string, error) {
+	path, err := githubURLPath(rawURL)
+	if err != nil {
+		return "", "", err
+	}
+
+	matches := githubIssuesPathRe.FindStringSubmatch(path)
+	if matches != nil {
+		return matches[1], matches[2], nil
+	}
+	return "", "", errNotGitHubIssuesURL
+}
+
+func ExtractGitHubAdvisoryURL(rawURL string) (string, error) {
+	if strings.Contains(rawURL, "/advisories/") {
+		parts := strings.Split(rawURL, "/advisories/")
 		if len(parts) > 1 {
 			idPart := parts[1]
 			if idx := strings.Index(idPart, "/"); idx != -1 {
@@ -266,34 +366,15 @@ func ExtractGitHubReleaseURL(rawURL string) (string, string, string, error) {
 	return owner, repo, tag, nil
 }
 
-// ExtractIssueKeyFromJIRAURL extracts the issue key (e.g., GOARCH-60) from a JIRA URL.
-func ExtractIssueKeyFromJIRAURL(url string) (string, error) {
-	for _, path := range []string{"/browse/", "/issues/"} {
-		_, idPart, ok := strings.Cut(url, path)
-		if !ok {
-			continue
-		}
-		if idx := strings.IndexAny(idPart, "/?#"); idx != -1 {
-			idPart = idPart[:idx]
-		}
-		if idPart == "" {
-			return "", fmt.Errorf("issue key is empty")
-		}
-		return idPart, nil
-	}
-
-	return "", fmt.Errorf("not a JIRA issue URL")
-}
-
 // ExtractGitHubRepoURL extracts owner and repo from GitHub repository URL.
-func ExtractGitHubRepoURL(url string) (string, string, error) {
+func ExtractGitHubRepoURL(rawURL string) (string, string, error) {
 	// Remove protocol prefix if present
-	url = strings.TrimPrefix(url, "https://github.com/")
-	url = strings.TrimPrefix(url, "http://github.com/")
-	url = strings.TrimPrefix(url, "github.com/")
+	rawURL = strings.TrimPrefix(rawURL, "https://github.com/")
+	rawURL = strings.TrimPrefix(rawURL, "http://github.com/")
+	rawURL = strings.TrimPrefix(rawURL, "github.com/")
 
 	// Split into owner and repo
-	parts := strings.Split(strings.Trim(url, "/"), "/")
+	parts := strings.Split(strings.Trim(rawURL, "/"), "/")
 	if len(parts) < 2 {
 		return "", "", fmt.Errorf("invalid GitHub repository URL format")
 	}

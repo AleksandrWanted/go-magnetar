@@ -12,7 +12,7 @@ import (
 	"github.com/pkg/errors"
 	"golang.org/x/time/rate"
 
-	"github.com/wmentor/go-magnetar/internal/http/requester"
+	"github.com/wmentor/go-magnetar/internal/plugin"
 )
 
 const (
@@ -91,27 +91,27 @@ type Reference struct {
 
 // Adapter for NIST NVD API.
 type Adapter struct {
-	client requester.Client
+	client plugin.Client
 }
 
 // NewAdapterWithClient creates a new NIST adapter with custom HTTP client.
-func NewAdapter(client requester.Client) *Adapter {
+func NewAdapter(client plugin.Client) *Adapter {
 	return &Adapter{client: client}
 }
 
 // Get retrieves CVE information from NIST API.
 func (a *Adapter) Get(ctx context.Context, cveID string) (*CVE, error) {
 	if cveID == "" {
-		return nil, errors.New("cveID is required")
+		return nil, ErrCveIDRequired
 	}
 
 	if err := limiter.Wait(ctx); err != nil {
-		return nil, errors.Wrap(ctx.Err(), "nist.Adapter.Get")
+		return nil, errors.Wrap(err, "nist.Adapter.Get")
 	}
 
-	url := fmt.Sprintf(nistAPIURL, url.QueryEscape(cveID))
+	apiURL := fmt.Sprintf(nistAPIURL, url.QueryEscape(cveID))
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return nil, errors.Wrapf(err, "create request for cveID=%s", cveID)
 	}

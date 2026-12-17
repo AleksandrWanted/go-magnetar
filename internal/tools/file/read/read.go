@@ -4,24 +4,22 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 
 	"github.com/pkg/errors"
 
 	"github.com/wmentor/go-magnetar/internal/codec"
 	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
 	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
+	"github.com/wmentor/go-magnetar/internal/security"
 	"github.com/wmentor/go-magnetar/internal/tools"
 	"github.com/wmentor/go-magnetar/internal/types"
 )
-
-var readStat atomic.Int64
 
 const maxDecompressedSize = 50 * 1024 * 1024 // 50MB limit to prevent decompression bomb DoS (gosec G110)
 
@@ -34,25 +32,17 @@ type FileReadParams struct {
 
 // Tool provides file_read operation as LLM tool.
 type Tool struct {
-	cfg           *config.Config
-	printer       printer.Printer
-	clientFactory requester.ClientFactory
-	root          *os.Root
-	state         *plugin.State
-}
-
-func GetReadStat() int64 {
-	return readStat.Load()
+	cfg     *config.Config
+	printer printer.Printer
+	state   *plugin.State
 }
 
 // New creates a new Tool instance.
-func New(cfg *config.Config, p printer.Printer, clientFactory requester.ClientFactory, root *os.Root, state *plugin.State) *Tool {
+func New(cfg *config.Config, p printer.Printer, state *plugin.State) *Tool {
 	return &Tool{
-		cfg:           cfg,
-		printer:       p,
-		clientFactory: clientFactory,
-		root:          root,
-		state:         state,
+		cfg:     cfg,
+		printer: p,
+		state:   state,
 	}
 }
 
@@ -61,9 +51,15 @@ func (t *Tool) Name() string {
 	return "file_read"
 }
 
+// NameMCP returns the tool name for the MCP server.
+func (t *Tool) NameMCP() string {
+	return "file_read"
+}
+
 // Description returns the tool description.
 func (t *Tool) Description() string {
-	return "Read the contents of a file by its path. Supports transparent gzip decompression (no manual decompression needed)."
+	return "Read the contents of a file by its path. Supports transparent gzip decompression (no manual decompression needed) " +
+		"and smart decoding of various file formats (e.g., .docx, .pdf, .epub, .ipynb) by automatically converting them to Markdown."
 }
 
 // recoverableExtension returns the file extension to use for codec lookup.
@@ -168,9 +164,17 @@ func (t *Tool) readGzip(filename string, br *bufio.Reader, limit int, offset int
 		return "", errors.New("decompressed content exceeds size limit")
 	}
 
+	result := sb.String()
+	if result == "" {
+		return &tools.Response{
+			Status: tools.StatusOK,
+			Result: "End of file reached.",
+		}, nil
+	}
+
 	return &tools.Response{
 		Status: tools.StatusOK,
-		Result: sb.String(),
+		Result: result,
 	}, nil
 }
 
@@ -180,7 +184,26 @@ func (t *Tool) Exec(ctx context.Context, params *FileReadParams) (any, error) {
 		return nil, errors.New("invalid params")
 	}
 
-	readStat.Add(1)
+	if t.state.ModeServer {
+		if !filepath.IsAbs(params.Filename) {
+			return nil, errors.New("supported only absolute paths")
+		}
+		allowedPaths := t.state.Config.Strings("mcp.path.allowed")
+		if len(allowedPaths) != 0 {
+			found := false
+			for _, prefix := range allowedPaths {
+				if strings.HasPrefix(params.Filename, prefix) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return nil, errors.New("read file error")
+			}
+		}
+	}
+
+	tools.IncReadStat()
 
 	args := []any{"filename", params.Filename}
 
@@ -200,16 +223,39 @@ func (t *Tool) Exec(ctx context.Context, params *FileReadParams) (any, error) {
 	var f *os.File
 	var err error
 
-	if t.root == nil {
-		f, err = os.Open(params.Filename)
+	if !security.IsSafePath(t.state, params.Filename) {
+		t.printer.Error("file_read: unsafe file path", "file", params.Filename)
+		return nil, errors.New("file_read: unsafe filename path")
+	}
+
+	openPath, err := security.NormalizePath(t.state, params.Filename)
+	if err != nil {
+		t.printer.Error("file_read: failed to normalize path", "file", params.Filename, "err", err)
+		return nil, fmt.Errorf("file_read: failed to normalize path: %w", err)
+	}
+
+	if t.state.Root == nil {
+		f, err = os.Open(openPath)
 	} else {
-		f, err = t.root.Open(params.Filename)
+		f, err = t.state.Root.Open(openPath)
 	}
 	if err != nil {
 		t.printer.Error("file_read: failed to open file", "file", params.Filename, "err", err)
 		return nil, err
 	}
 	defer f.Close()
+
+	// Check if the path is a directory and provide a helpful error
+	stat, err := f.Stat()
+	if err != nil {
+		t.printer.Error("file_read: failed to stat file", "file", params.Filename, "err", err)
+		return nil, err
+	}
+	if stat.IsDir() {
+		errMsg := fmt.Sprintf("path is a directory: %s. Use file_list tool to list files in a directory", params.Filename)
+		t.printer.Error("file_read: cannot read directory", "file", params.Filename)
+		return nil, errors.New(errMsg)
+	}
 
 	br := bufio.NewReader(f)
 	if isGzip(params.Filename, br) {
@@ -270,8 +316,16 @@ func (t *Tool) Exec(ctx context.Context, params *FileReadParams) (any, error) {
 		return nil, err
 	}
 
+	result := sb.String()
+	if result == "" {
+		return &tools.Response{
+			Status: tools.StatusOK,
+			Result: "End of file reached.",
+		}, nil
+	}
+
 	return &tools.Response{
 		Status: tools.StatusOK,
-		Result: sb.String(),
+		Result: result,
 	}, nil
 }

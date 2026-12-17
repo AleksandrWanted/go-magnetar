@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
 	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
 	"github.com/wmentor/go-magnetar/internal/response"
@@ -39,8 +38,7 @@ func newTestTools(t *testing.T, yaml string, readOnly bool) *Tool {
 
 	// Create a valid printer and request factory for tests
 	p := printer.GetDefault()
-	clientFactory := requester.NewFactory()
-	return New(cfg, p, clientFactory, rootFS, &plugin.State{Config: cfg, ReadOnly: readOnly, ResponseStore: responseStore})
+	return New(cfg, p, &plugin.State{Config: cfg, ReadOnly: readOnly, ResponseStore: responseStore, Root: rootFS})
 }
 
 func newTestToolsWithRoot(t *testing.T) (*Tool, *os.Root) {
@@ -66,8 +64,7 @@ func newTestToolsWithRoot(t *testing.T) (*Tool, *os.Root) {
 	responseStore := response.New(plugin.DefaultResponseStoreSize)
 	// Create a valid printer and request factory for tests
 	p := printer.GetDefault()
-	clientFactory := requester.NewFactory()
-	return New(cfg, p, clientFactory, rootFS, &plugin.State{Config: cfg, ReadOnly: false, ResponseStore: responseStore}), rootFS
+	return New(cfg, p, &plugin.State{Config: cfg, ReadOnly: false, ResponseStore: responseStore, Root: rootFS}), rootFS
 }
 
 // parseResult parses the result from Exec which can be either a string or *tools.Response

@@ -10,8 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
+	"github.com/wmentor/go-magnetar/internal/mask"
 	"github.com/wmentor/go-magnetar/internal/plugin"
+	"github.com/wmentor/go-magnetar/internal/plugin/testdata"
 	"github.com/wmentor/go-magnetar/internal/printer"
 	"github.com/wmentor/go-magnetar/internal/response"
 	"github.com/wmentor/go-magnetar/internal/tools"
@@ -39,10 +40,11 @@ func TestInitRegistersTool(t *testing.T) {
 	cfg := loadConfig(t, "version: \"1.0\"\n")
 	hub := &mockHub{}
 	responseStore := response.New(plugin.DefaultResponseStoreSize)
+	maskService := mask.NewService(cfg)
 	state := &plugin.State{
 		Config:           cfg,
-		ToolStore:        tools.NewStore(),
-		RequesterFactory: requester.NewFactory(),
+		ToolStore:        tools.NewStore(maskService),
+		RequesterFactory: testdata.NewClientFactory(t),
 		Printer:          printer.GetDefault(),
 		ResponseStore:    responseStore,
 	}
@@ -64,8 +66,8 @@ func TestToolDefinition(t *testing.T) {
 	responseStore := response.New(plugin.DefaultResponseStoreSize)
 	state := &plugin.State{
 		Config:           cfg,
-		ToolStore:        tools.NewStore(),
-		RequesterFactory: requester.NewFactory(),
+		ToolStore:        tools.NewStore(mask.NewService(cfg)),
+		RequesterFactory: testdata.NewClientFactory(t),
 		Printer:          printer.GetDefault(),
 		ResponseStore:    responseStore,
 	}
@@ -94,8 +96,8 @@ func TestToolExecute(t *testing.T) {
 	responseStore := response.New(plugin.DefaultResponseStoreSize)
 	state := &plugin.State{
 		Config:           cfg,
-		ToolStore:        tools.NewStore(),
-		RequesterFactory: requester.NewFactory(),
+		ToolStore:        tools.NewStore(mask.NewService(cfg)),
+		RequesterFactory: testdata.NewClientFactory(t),
 		Printer:          printer.GetDefault(),
 		ResponseStore:    responseStore,
 	}
@@ -135,8 +137,8 @@ func TestToolExecuteInvalidIndex(t *testing.T) {
 	responseStore := response.New(plugin.DefaultResponseStoreSize)
 	state := &plugin.State{
 		Config:           cfg,
-		ToolStore:        tools.NewStore(),
-		RequesterFactory: requester.NewFactory(),
+		ToolStore:        tools.NewStore(mask.NewService(cfg)),
+		RequesterFactory: testdata.NewClientFactory(t),
 		Printer:          printer.GetDefault(),
 		ResponseStore:    responseStore,
 	}
@@ -166,8 +168,8 @@ func TestToolExecuteInvalidJSON(t *testing.T) {
 	responseStore := response.New(plugin.DefaultResponseStoreSize)
 	state := &plugin.State{
 		Config:           cfg,
-		ToolStore:        tools.NewStore(),
-		RequesterFactory: requester.NewFactory(),
+		ToolStore:        tools.NewStore(mask.NewService(cfg)),
+		RequesterFactory: testdata.NewClientFactory(t),
 		Printer:          printer.GetDefault(),
 		ResponseStore:    responseStore,
 	}

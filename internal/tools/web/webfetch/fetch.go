@@ -16,18 +16,9 @@ import (
 
 	"github.com/wmentor/go-magnetar/internal/codec"
 	"github.com/wmentor/go-magnetar/internal/codec/html"
-	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
 	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
 	"github.com/wmentor/go-magnetar/internal/tools"
-	"github.com/wmentor/go-magnetar/internal/tools/confluence"
-	"github.com/wmentor/go-magnetar/internal/tools/github"
-	gitlabfile "github.com/wmentor/go-magnetar/internal/tools/gitlab/file"
-	"github.com/wmentor/go-magnetar/internal/tools/gitlab/mr"
-	"github.com/wmentor/go-magnetar/internal/tools/gitlab/repo"
-	"github.com/wmentor/go-magnetar/internal/tools/gitlab/tree"
-	"github.com/wmentor/go-magnetar/internal/tools/jira"
 	"github.com/wmentor/go-magnetar/internal/tools/rss"
 	"github.com/wmentor/go-magnetar/internal/tools/web"
 )
@@ -39,14 +30,14 @@ const (
 
 // Tool provides web_fetch operation as LLM tool.
 type Tool struct {
-	cfg           *config.Config
+	cfg           plugin.Config
 	printer       printer.Printer
-	clientFactory requester.ClientFactory
+	clientFactory plugin.ClientFactory
 	state         *plugin.State
 }
 
 // NewTool creates a new Tool instance.
-func NewTool(cfg *config.Config, p printer.Printer, clientFactory requester.ClientFactory, state *plugin.State) *Tool {
+func NewTool(cfg plugin.Config, p printer.Printer, clientFactory plugin.ClientFactory, state *plugin.State) *Tool {
 	return &Tool{
 		cfg:           cfg,
 		printer:       p,
@@ -57,6 +48,11 @@ func NewTool(cfg *config.Config, p printer.Printer, clientFactory requester.Clie
 
 // Name returns the tool name.
 func (t *Tool) Name() string {
+	return "web_fetch"
+}
+
+// NameMCP returns the tool name for the MCP server.
+func (t *Tool) NameMCP() string {
 	return "web_fetch"
 }
 
@@ -100,152 +96,12 @@ func (t *Tool) WebFetchEngine(ctx context.Context, urlStr string, isFetch bool) 
 		urlStr = "https://" + urlStr
 	}
 
-	if t.cfg.String("confluence.base_url") != "" && t.cfg.Bool("confluence.enable") {
-		if strings.HasPrefix(urlStr, t.cfg.String("confluence.base_url")+"/spaces/") ||
-			strings.HasPrefix(urlStr, t.cfg.String("confluence.base_url")+"/x/") ||
-			strings.HasPrefix(urlStr, t.cfg.String("confluence.base_url")+"/p/") {
-			pageID, err := confluence.ExtractPageIDURL(urlStr)
-			if err == nil && pageID != "" {
-				isShortID := strings.Contains(urlStr, "/x/") || strings.Contains(urlStr, "/p/")
-				// Use FetchTool directly
-				fetchTool := confluence.NewFetchTool(t.cfg, t.printer, t.clientFactory)
-				result, err := fetchTool.FetchPage(context.Background(), &confluence.FetchPageParams{
-					PageID:  pageID,
-					IsShort: isShortID,
-				})
-				if err != nil {
-					t.printer.Error("confluence_page_fetch: failed to fetch page", "url", urlStr, "err", err)
-					return "", fmt.Errorf("confluence_page_fetch: failed to fetch page %q: %w", urlStr, err)
-				}
-				if resp, ok := result.(*tools.Response); ok {
-					return resp.Result, nil
-				}
-				return "", fmt.Errorf("confluence_page_fetch: unexpected result type: %T", result)
-			}
-		}
+	webRet, webErr := t.state.WebProcStore.Process(ctx, urlStr)
+	if webErr == nil {
+		return webRet, nil
 	}
-
-	if t.cfg.String("jira.base_url") != "" && t.cfg.Bool("jira.enable") {
-		if strings.HasPrefix(urlStr, t.cfg.String("jira.base_url")) && (strings.Contains(urlStr, "/browse/") || strings.Contains(urlStr, "/issues/")) {
-			issueKey, err := web.ExtractIssueKeyFromJIRAURL(urlStr)
-			if err == nil && issueKey != "" {
-				return jira.New(t.cfg, t.printer, t.clientFactory).FetchIssue(issueKey)
-			}
-		}
-	}
-
-	//nolint:nestif // TODO.
-	if t.cfg.String("gitlab.base_url") != "" && t.cfg.Bool("gitlab.enable") {
-		if strings.HasPrefix(urlStr, t.cfg.String("gitlab.base_url")) {
-			// Check for merge request
-			if strings.Contains(urlStr, "/-/merge_requests/") || strings.Contains(urlStr, "/-/mr/") {
-				projectPath, issueID, err := web.ExtractProjectAndMergeRequestFromGitLabURL(urlStr)
-				if err == nil && projectPath != "" && issueID != "" {
-					return t.fetchGitLabMergeRequest(projectPath, issueID)
-				}
-			}
-
-			// Check for file (blob)
-			if strings.Contains(urlStr, "/-/blob/") {
-				projectPath, branch, file, err := web.ExtractGitLabFileURL(urlStr)
-				if err == nil && projectPath != "" && file != "" {
-					if branch == "" {
-						branch = "main"
-					}
-					return t.fetchGitLabFile(projectPath, branch, file)
-				}
-			}
-
-			// Check for tree (directory)
-			if strings.Contains(urlStr, "/-/tree/") || strings.Contains(urlStr, "/-/commits/") {
-				projectPath, branch, path, err := web.ExtractGitLabTreeURL(urlStr)
-				if err == nil && projectPath != "" {
-					if branch == "" {
-						branch = "main"
-					}
-					return t.fetchGitLabTree(projectPath, branch, path)
-				}
-			}
-
-			// Check for repository (root level)
-			if !strings.Contains(urlStr, "/-/") {
-				projectPath, err := web.ExtractGitLabRepoURL(urlStr)
-				if err == nil && projectPath != "" {
-					return t.fetchGitLabRepository(projectPath)
-				}
-			}
-		}
-	}
-
-	if t.cfg.String("github.base_url") != "" && t.cfg.Bool("github.enable") { //nolint:nestif // TODO.
-		if strings.Contains(urlStr, "github.com/") {
-			if strings.Contains(urlStr, "/blob/") {
-				owner, repo, branch, file, err := web.ExtractGitHubFileURL(urlStr)
-				if err == nil && owner != "" && repo != "" && file != "" {
-					ghTools := github.New(t.cfg, t.printer, t.clientFactory, nil)
-					return ghTools.FetchFile(owner+"/"+repo, branch, file)
-				}
-			}
-			// Check for pull request before tree/commits to avoid conflicts with /pull/123/commits
-			if web.IsGitHubPullRequestURL(urlStr) {
-				owner, repo, prNum, err := web.ExtractGitHubPullRequestURL(urlStr)
-				if err == nil && owner != "" && repo != "" && prNum != "" {
-					ghTools := github.New(t.cfg, t.printer, t.clientFactory, nil)
-					return ghTools.FetchPullRequest(owner+"/"+repo, prNum)
-				}
-			}
-			if strings.Contains(urlStr, "/tree/") || strings.Contains(urlStr, "/commits/") || strings.HasSuffix(urlStr, "/") {
-				owner, repo, branch, path, err := web.ExtractGitHubTreeURL(urlStr)
-				if err == nil && owner != "" && repo != "" {
-					if branch == "" {
-						branch = "main"
-					}
-					ghTools := github.New(t.cfg, t.printer, t.clientFactory, nil)
-					return ghTools.FetchTree(owner+"/"+repo, branch, path)
-				}
-			}
-			if strings.Contains(urlStr, "/issues/") {
-				owner, repo, issueNum, err := web.ExtractGitHubIssueURL(urlStr)
-				if err == nil && owner != "" && repo != "" && issueNum != "" {
-					ghTools := github.New(t.cfg, t.printer, t.clientFactory, nil)
-					return ghTools.FetchIssue(owner+"/"+repo, issueNum)
-				}
-			}
-			if strings.Contains(urlStr, "/milestone/") {
-				owner, repo, milestoneNum, err := web.ExtractGitHubMilestoneURL(urlStr)
-				if err == nil && owner != "" && repo != "" && milestoneNum != "" {
-					ghTools := github.New(t.cfg, t.printer, t.clientFactory, nil)
-					return ghTools.FetchMilestone(owner+"/"+repo, milestoneNum)
-				}
-			}
-			if strings.Contains(urlStr, "/advisories/") || strings.Contains(urlStr, "/security/advisories") {
-				if strings.Contains(urlStr, "/security/advisories") && !strings.Contains(urlStr, "/advisories/GHSA-") {
-					owner, repo, err := web.ExtractGitHubRepoURL(urlStr)
-					if err == nil && owner != "" && repo != "" {
-						ghTools := github.New(t.cfg, t.printer, t.clientFactory, nil)
-						return ghTools.FetchRepoAdvisories(owner + "/" + repo)
-					}
-				} else {
-					advisoryID, err := web.ExtractGitHubAdvisoryURL(urlStr)
-					if err == nil && advisoryID != "" {
-						ghTools := github.New(t.cfg, t.printer, t.clientFactory, nil)
-						return ghTools.FetchAdvisory(advisoryID)
-					}
-				}
-			}
-			if strings.Contains(urlStr, "/releases/tag/") {
-				owner, repo, tag, err := web.ExtractGitHubReleaseURL(urlStr)
-				if err == nil && owner != "" && repo != "" && tag != "" {
-					ghTools := github.New(t.cfg, t.printer, t.clientFactory, nil)
-					return ghTools.FetchRelease(owner+"/"+repo, tag)
-				}
-			}
-			owner, repo, err := web.ExtractGitHubRepoURL(urlStr)
-			if err == nil && owner != "" && repo != "" {
-				ghTools := github.New(t.cfg, t.printer, t.clientFactory, nil)
-				return ghTools.FetchRepository(owner + "/" + repo)
-			}
-		}
+	if !errors.Is(webErr, plugin.ErrNoWebProcessor) {
+		return "", errors.Wrap(webErr, "web fetch enigine")
 	}
 
 	body, contentType, err := t.fetchURLWithContentType(ctx, urlStr)
@@ -363,75 +219,6 @@ func (t *Tool) mimeCodecWork(myCodec codec.ReadCodec, content []byte) (string, e
 
 	// Read the file using the codec
 	return myCodec.ReadFile(tmpFile.Name())
-}
-
-// fetchGitLabMergeRequest fetches a GitLab merge request and returns its content.
-func (t *Tool) fetchGitLabMergeRequest(projectPath string, mrID string) (string, error) {
-	t.printer.ToolCall(printer.IconSearch, "web_fetch: fetch GitLab merge request", "project_path", projectPath, "mr_id", mrID)
-	tool := mr.New(t.cfg, t.printer, t.clientFactory)
-	result, err := tool.Exec(context.Background(), &mr.GitLabMRParams{
-		ProjectPath: projectPath,
-		MRID:        mrID,
-	})
-	if err != nil {
-		return "", err
-	}
-	if resp, ok := result.(*tools.Response); ok {
-		return resp.Result, nil
-	}
-	return fmt.Sprintf("%v", result), nil
-}
-
-// fetchGitLabRepository fetches a GitLab repository and returns its content.
-func (t *Tool) fetchGitLabRepository(projectPath string) (string, error) {
-	t.printer.ToolCall(printer.IconSearch, "web_fetch: fetch GitLab repository", "project_path", projectPath)
-	tool := repo.New(t.cfg, t.printer, t.clientFactory)
-	result, err := tool.Exec(context.Background(), &repo.GitLabRepoParams{
-		ProjectPath: projectPath,
-	})
-	if err != nil {
-		return "", err
-	}
-	if resp, ok := result.(*tools.Response); ok {
-		return resp.Result, nil
-	}
-	return fmt.Sprintf("%v", result), nil
-}
-
-// fetchGitLabFile fetches a GitLab file and returns its content.
-func (t *Tool) fetchGitLabFile(projectPath string, branch string, file string) (string, error) {
-	t.printer.ToolCall(printer.IconSearch, "web_fetch: fetch GitLab file", "project_path", projectPath, "branch", branch, "file", file)
-	tool := gitlabfile.New(t.cfg, t.printer, t.clientFactory)
-	result, err := tool.Exec(context.Background(), &gitlabfile.GitLabFileParams{
-		ProjectPath: projectPath,
-		Branch:      branch,
-		File:        file,
-	})
-	if err != nil {
-		return "", err
-	}
-	if resp, ok := result.(*tools.Response); ok {
-		return resp.Result, nil
-	}
-	return fmt.Sprintf("%v", result), nil
-}
-
-// fetchGitLabTree fetches a GitLab directory tree and returns its content.
-func (t *Tool) fetchGitLabTree(projectPath string, branch string, path string) (string, error) {
-	t.printer.ToolCall(printer.IconSearch, "web_fetch: fetch GitLab tree", "project_path", projectPath, "branch", branch, "path", path)
-	tool := tree.New(t.cfg, t.printer, t.clientFactory)
-	result, err := tool.Exec(context.Background(), &tree.GitLabTreeParams{
-		ProjectPath: projectPath,
-		Branch:      branch,
-		Path:        path,
-	})
-	if err != nil {
-		return "", err
-	}
-	if resp, ok := result.(*tools.Response); ok {
-		return resp.Result, nil
-	}
-	return fmt.Sprintf("%v", result), nil
 }
 
 // WebFetchString executes the web_fetch tool with the given JSON args and returns the result as a string.

@@ -1,10 +1,10 @@
 # go-magnetar
 
-A knowledge base tool built on RAG (Retrieval-Augmented Generation). Combines a **chat agent** with an integrated **index command** for document ingestion — all in a unified interactive REPL.
+Multi-agent TUI: agents, knowledge base, MCP server, codecs and security
 
 ## Requirements
 
-- Go 1.27.3
+- Go 1.27.5
 - API key for OpenAI-compatible LLM and embedding model
 - Development tools: run `make setup/tools` to install all development tools (see [docs/dev_tools.md](./docs/dev_tools.md))
 
@@ -320,6 +320,86 @@ To prevent infinite loops, each user request is limited to a maximum number of s
 ### Chat agent tools
 
 See [docs/agent_tools.md](./docs/agent_tools.md) for a complete list of available tools, search strategy, and search tool call limits.
+
+## Flow Engine
+
+Flow engine enables multi-step agent workflows defined in YAML files (`.go-magnetar/flows/*.yml`). Each flow consists of tasks that transition through states, with agents processing each step.
+
+### Data Passing Between Steps
+
+**CRITICAL**: Understanding how data flows between steps is essential for writing correct flow prompts.
+
+The flow engine automatically saves the **agent's text response** to `task.Context`:
+
+```go
+// In internal/flow/engine.go, executeTask():
+response, err := agent.Ask(ctx, prompt)
+task.Context = append(task.Context, ContextEntry{
+    Source: transition.Agent,
+    Data:   response,  // Agent's text response is saved here
+})
+```
+
+The `task_results` tool reads the **last** `ContextEntry` from each completed task:
+
+```go
+// In internal/tools/flow/task_results.go:
+lastEntry := task.Context[len(task.Context)-1]
+sb.WriteString(lastEntry.Data)
+```
+
+**Therefore: the agent's text response is the ONLY channel for passing data to subsequent steps.**
+
+### Writing Flow Step Prompts
+
+When writing prompts for flow steps that produce output for aggregation:
+
+**CORRECT pattern:**
+```yaml
+prompt: |
+  Analyze the code and find bugs.
+  
+  Steps:
+  1. Read files and analyze for issues.
+  2. Return ALL findings as your text response in structured format.
+  3. Call task_state with state="completed" (no context parameter needed).
+  
+  IMPORTANT: Your text response is automatically saved and will be read
+  by the aggregation step. Include ALL findings in your response.
+```
+
+**INCORRECT pattern (DO NOT USE):**
+```yaml
+prompt: |
+  Analyze the code and find bugs.
+  
+  Steps:
+  1. Read files and analyze for issues.
+  2. Call task_state with state="completed" and context="bug reports here".
+  3. Return EMPTY response.
+  
+  # WRONG: task_state context is NOT read by task_results!
+  # The agent's text response is what gets passed to the next step.
+```
+
+### task_state vs task_results
+
+| Tool | Purpose | Data Flow |
+|---|---|---|
+| `task_state` | Change task state (e.g., "new" → "completed") | The `context` parameter is saved to `task.Context`, but `task_results` reads the **last** entry, which is the agent's text response |
+| `task_results` | Collect results from completed tasks | Reads the **last** `ContextEntry` from each task, which is the agent's text response |
+
+**Key insight**: Even though `task_state` can save data via the `context` parameter, this data is **NOT** what `task_results` reads. The agent's text response is always the last entry and is what gets aggregated.
+
+### Example: Scan Flow
+
+See `.go-magnetar/flows/scan-flow.yml` for a working example:
+
+1. **Stage 1 (Decomposition)**: Explorer agent creates sub-tasks for each package
+2. **Stage 2 (Analysis)**: Flow-code-scan agent analyzes each package and returns findings as text response
+3. **Stage 3 (Aggregation)**: Flow-code-scan-result agent uses `task_results` to collect all findings and generate a report
+
+The scan-flow demonstrates the correct pattern: agents return findings in their text response, which is automatically saved and collected by `task_results`.
 
 ## Tool Architecture
 
@@ -813,6 +893,96 @@ Each chunk's ID is UUID v5 derived from its text (`uuid.NewSHA1`). Repeated call
 ## Architecture
 
 See [docs/architecture.md](./architecture.md) for complete architecture documentation.
+
+## MCP Client
+
+go-magnetar can connect to external MCP (Model Context Protocol) servers and expose their tools to the chat agent. This allows extending go-magnetar with third-party capabilities without writing Go code.
+
+### Package Structure
+
+The MCP client implementation is organized into three packages:
+
+| Package | Responsibility |
+|---|---|
+| `internal/mcp/` | Core types (`Config`, `RemoteTool`), `Client` (single connection wrapper), `Manager` (manages multiple connections) |
+| `internal/mcp/storage/` | Loads and validates YAML configs from `<config_dir>/mcp/*.yml` |
+| `internal/plugins/mcpclient/` | Plugin that connects to servers and registers tools via `ToolStore.RegisterWithSchema` |
+
+**Storage initialization**: The MCP storage is created and loaded in `internal/cmd/cmd.go`, then passed to plugins via `plugin.State.MCPStorage`. This separation allows the storage to be initialized once at startup and shared across the application.
+
+**Plugin interfaces**: The `plugin` package defines two types to avoid circular dependencies:
+- `plugin.MCP` — mirrors `mcp.Config` with fields: `Name`, `Enable`, `Type`, `URL`, `Command`, `Env`
+- `plugin.MCPStorage` — interface with `Load(mcpDir string) error` and `Enabled() []MCP` methods
+
+The `internal/mcp/storage.Storage` type implements `plugin.MCPStorage`, converting internal `mcp.Config` to `plugin.MCP` when returning enabled configs.
+
+### Configuration
+
+MCP servers are configured via individual YAML files in `<config_dir>/mcp/` (typically `~/.go-magnetar/mcp/`). Each file describes a single server:
+
+```yaml
+mcp:
+  name: myMCP          # unique identifier, used as tool-name prefix
+  enable: true         # set to false to skip this server
+  type: stdio          # "stdio" or "http"
+  command: ["node", "server.js"]   # required for stdio
+  env:                 # optional env vars for subprocess
+    API_KEY: $env:MY_API_KEY
+  # url: http://localhost:8080/mcp   # required for http
+```
+
+Validation rules (enforced by `internal/mcp/storage`):
+- `name` must be non-empty → `ErrEmptyName`
+- `type` must be `stdio` or `http` → `ErrInvalidType`
+- `stdio` configs require non-empty `command` → `ErrEmptyCommand`
+- `http` configs require non-empty `url` → `ErrEmptyURL`
+
+Files that fail validation are logged and skipped; other files continue to load.
+
+### Tool Registration
+
+The MCP client plugin uses `ToolStore.RegisterWithSchema()` to register remote tools with their pre-built JSON schemas (as reported by the MCP server via `tools/list`). This differs from the standard `Register()` method which generates schemas from Go types.
+
+**Tool naming pattern**: `{mcp.name}_{originalToolName}`
+
+For example, if a server named `fs` exposes a tool called `read_file`, the agent sees it as `fs_read_file`. This namespacing:
+- Prevents collisions between tools with the same name on different servers
+- Prevents collisions with built-in go-magnetar tools
+- Makes it obvious which server owns a tool
+
+**Registration flow**:
+1. **Storage loading** (in `internal/cmd/cmd.go`):
+   - `mcpstorage.New(printer)` creates a new storage instance
+   - `mcpStore.Load(mcpDir)` scans `<config_dir>/mcp/*.yml` and validates each file
+   - `state.MCPStorage = mcpStore` passes the loaded storage to plugins
+2. **Plugin initialization** (in `internal/plugins/mcpclient/plugin.go`):
+   - Plugin retrieves enabled configs via `s.MCPStorage.Enabled()`
+   - Converts `plugin.MCP` configs to `mcp.Config` for the manager
+   - `Manager.ConnectAll()` creates a `Client` for each enabled config and connects
+   - `Manager.AllTools()` collects tools from all connected clients
+   - For each `RemoteTool`, the plugin:
+     - Converts the MCP tool's `InputSchema` to `json.RawMessage`
+     - Creates an exec function that calls `Client.CallTool()`
+     - Calls `ToolStore.RegisterWithSchema(name, description, inputSchema, execFunc)`
+3. **Shutdown**: `Manager.Close()` terminates all connections
+
+### Adding New MCP Servers
+
+To add a new MCP server:
+1. Create a YAML file in `<config_dir>/mcp/` (e.g., `~/.go-magnetar/mcp/myserver.yml`)
+2. Set `enable: true` and configure `type`, `command` (for stdio) or `url` (for http)
+3. Restart go-magnetar — the server's tools are automatically discovered and registered
+
+No code changes required. The MCP client plugin is always active and loads configs at startup.
+
+### Lifecycle
+
+- Connections are established once during plugin `Init`, before the agent starts
+- A failed connection for one server does not prevent other servers from connecting
+- On shutdown (context cancellation), `Manager.Close` terminates every subprocess and closes every session
+- Stdio subprocesses are killed with `SIGKILL` and reaped via `cmd.Wait`
+
+See [docs/mcp_client.md](./docs/mcp_client.md) for complete MCP client documentation, including examples and troubleshooting.
 
 ## Skills
 

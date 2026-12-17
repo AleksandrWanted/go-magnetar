@@ -6,11 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/invopop/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sashabaranov/go-openai"
 )
 
@@ -26,6 +30,10 @@ type Response struct {
 	Errors map[string]string `json:"errors,omitempty"`
 }
 
+type MaskService interface {
+	Process(ctx context.Context, input string) string
+}
+
 // Validatable — интерфейс для ozzo-validation.
 type Validatable interface {
 	Validate() error
@@ -34,13 +42,17 @@ type Validatable interface {
 type ToolFunc func(ctx context.Context, rawJSON []byte) string
 
 type Store struct {
-	tools map[string]Tool
-	mtx   sync.RWMutex
+	tools       map[string]Tool
+	mcpTools    map[string]ToolMCP
+	maskService MaskService
+	mtx         sync.RWMutex
 }
 
-func NewStore() *Store {
+func NewStore(maskServ MaskService) *Store {
 	return &Store{
-		tools: make(map[string]Tool),
+		tools:       make(map[string]Tool),
+		mcpTools:    make(map[string]ToolMCP),
+		maskService: maskServ,
 	}
 }
 
@@ -49,7 +61,7 @@ func (s *Store) Register[T any](name, description string, execFunc func(ctx cont
 	defer s.mtx.Unlock()
 
 	reflector := &jsonschema.Reflector{
-		AllowAdditionalProperties: false, // Обязательно для OpenAI Strict Mode
+		AllowAdditionalProperties: false,
 		DoNotReference:            true,
 	}
 
@@ -92,6 +104,129 @@ func (s *Store) Register[T any](name, description string, execFunc func(ctx cont
 		bizResult, err := execFunc(ctx, &args)
 		if err != nil {
 			return formatLLMError(map[string]string{"internal_error": err.Error()})
+		}
+
+		if res, ok := bizResult.(*Response); ok {
+			res.Result = s.maskService.Process(ctx, res.Result)
+			bizResult = res
+		}
+
+		successJSON, marshalErr := json.Marshal(bizResult)
+		if marshalErr != nil {
+			return formatLLMError(map[string]string{"internal_error": "failed to marshal response object"})
+		}
+
+		return string(successJSON)
+	}
+
+	t := Tool{
+		Name:       name,
+		Definition: toolDef,
+		Execute:    handler,
+	}
+
+	for _, opt := range opts {
+		opt(&t)
+	}
+
+	s.tools[name] = t
+}
+
+func (s *Store) RegisterOurToolMCP[T any](name, description string, execFunc func(ctx context.Context, request *T) (any, error)) {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+
+	reflector := &jsonschema.Reflector{
+		AllowAdditionalProperties: false,
+		DoNotReference:            true,
+	}
+
+	schema := reflector.Reflect(new(T))
+	schema.AdditionalProperties = nil
+
+	inputDefinition, _ := schema.MarshalJSON()
+
+	handler := func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var args T
+
+		if errRes, err := mcpOurParseArgs(req, &args); err != nil || errRes != nil {
+			return errRes, err
+		}
+
+		if validatable, ok := any(&args).(Validatable); ok {
+			if err := validatable.Validate(); err != nil {
+				return mcpOurToolErr(err)
+			}
+		}
+
+		bizResult, err := execFunc(ctx, &args)
+		if err != nil {
+			return mcpOurToolErr(err)
+		}
+
+		if res, ok := bizResult.(*Response); ok {
+			res.Result = s.maskService.Process(ctx, res.Result)
+			bizResult = res
+		}
+
+		if res, ok := bizResult.(*Response); ok {
+			return mcpOurResultText(s.maskService.Process(context.Background(), res.Result))
+		}
+
+		successJSON, marshalErr := json.Marshal(bizResult)
+		if marshalErr != nil {
+			return mcpOurToolErr(marshalErr)
+		}
+
+		return mcpOurResultText(s.maskService.Process(context.Background(), string(successJSON)))
+	}
+
+	t := ToolMCP{
+		Name:        name,
+		Description: description,
+		InputSchema: inputDefinition,
+		Exec:        handler,
+	}
+
+	s.mcpTools[name] = t
+}
+
+// RegisterWithSchema registers a tool with a pre-built JSON schema (e.g., from an external MCP server).
+// The execFunc receives raw JSON arguments and must return a result or error.
+// Unlike Register, this method does NOT register the tool in mcpTools — it is only
+// available for LLM tool calls.
+func (s *Store) RegisterWithSchema(
+	name, description string,
+	inputSchema json.RawMessage,
+	execFunc func(ctx context.Context, rawArgs json.RawMessage) (any, error),
+	opts ...ToolOption,
+) {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+
+	// Use the provided schema directly as the OpenAI function parameters.
+	// json.RawMessage implements the any interface and serializes as-is.
+	toolDef := func() openai.Tool {
+		return openai.Tool{
+			Type: openai.ToolTypeFunction,
+			Function: &openai.FunctionDefinition{
+				Name:        name,
+				Description: description,
+				Parameters:  inputSchema,
+			},
+		}
+	}
+
+	handler := func(ctx context.Context, rawJSON []byte) string {
+		// Pass the raw JSON arguments directly to the execFunc.
+		bizResult, err := execFunc(ctx, json.RawMessage(rawJSON))
+		if err != nil {
+			return formatLLMError(map[string]string{"internal_error": err.Error()})
+		}
+
+		if res, ok := bizResult.(*Response); ok {
+			res.Result = s.maskService.Process(ctx, res.Result)
+			bizResult = res
 		}
 
 		successJSON, marshalErr := json.Marshal(bizResult)
@@ -140,7 +275,13 @@ func (s *Store) CloneWith(toolNames ...string) (*Store, error) {
 	s.mtx.RLock()
 	defer s.mtx.RUnlock()
 
-	cloned := NewStore()
+	if slices.Contains(toolNames, "*") {
+		cloned := NewStore(s.maskService)
+		cloned.tools = maps.Clone(s.tools)
+		return cloned, nil
+	}
+
+	cloned := NewStore(s.maskService)
 
 	missing := make([]string, 0)
 
@@ -158,6 +299,14 @@ func (s *Store) CloneWith(toolNames ...string) (*Store, error) {
 	}
 
 	return cloned, nil
+}
+
+func (s *Store) OutToolsMCP() []ToolMCP {
+	values := slices.Collect(maps.Values(s.mcpTools))
+	sort.SliceStable(values, func(i, j int) bool {
+		return values[i].Name < values[j].Name
+	})
+	return values
 }
 
 func translateJSONError(err error) map[string]string {

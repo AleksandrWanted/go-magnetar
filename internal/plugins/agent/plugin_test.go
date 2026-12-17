@@ -9,8 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
+	"github.com/wmentor/go-magnetar/internal/mask"
 	"github.com/wmentor/go-magnetar/internal/plugin"
+	"github.com/wmentor/go-magnetar/internal/plugin/testdata"
 	"github.com/wmentor/go-magnetar/internal/printer"
 	"github.com/wmentor/go-magnetar/internal/tools"
 )
@@ -81,7 +82,8 @@ func createTestState(t *testing.T) *plugin.State {
 
 	// Create printer and request factory for tests
 	p := printer.GetDefault()
-	clientFactory := requester.NewFactory()
+	clientFactory := testdata.NewClientFactory(t)
+	maskService := mask.NewService(cfgLoaded)
 
 	// Create mock agent store with test agents
 	agentStore := &mockAgentStore{
@@ -107,7 +109,7 @@ func createTestState(t *testing.T) *plugin.State {
 	return &plugin.State{
 		Config:           cfgLoaded,
 		Printer:          p,
-		ToolStore:        tools.NewStore(),
+		ToolStore:        tools.NewStore(maskService),
 		RequesterFactory: clientFactory,
 		AgentStore:       agentStore,
 	}
@@ -214,7 +216,8 @@ func TestPlugin_InitNoAgents(t *testing.T) {
 	require.NoError(t, err)
 
 	p := printer.GetDefault()
-	clientFactory := requester.NewFactory()
+	clientFactory := testdata.NewClientFactory(t)
+	maskService := mask.NewService(cfgLoaded)
 
 	// Create empty agent store
 	agentStore := &mockAgentStore{
@@ -224,7 +227,7 @@ func TestPlugin_InitNoAgents(t *testing.T) {
 	state := &plugin.State{
 		Config:           cfgLoaded,
 		Printer:          p,
-		ToolStore:        tools.NewStore(),
+		ToolStore:        tools.NewStore(maskService),
 		RequesterFactory: clientFactory,
 		AgentStore:       agentStore,
 	}

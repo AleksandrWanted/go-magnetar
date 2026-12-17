@@ -2,17 +2,19 @@
 
 ## Description
 
-go-magnetar — a knowledge base tool built on RAG (Retrieval-Augmented Generation). It combines a chat agent with an integrated `/index` command for document ingestion and a `/fetch` command for URL content retrieval.
+go-magnetar is an AI-powered development environment with an integrated knowledge base, customizable skills, and a multi-agent architecture. A single standalone binary with everything included — no dependencies to install. Just download, run, and start chatting with any OpenAI-compatible LLM, execute shell commands, index documents and web pages into a local vector database, and get answers grounded in your own content. Spawn specialized subagents for coding, review, security scanning, and research. Connect to Confluence, JIRA, GitHub, and GitLab. Extend capabilities via MCP — use go-magnetar as an MCP server to expose your tools to other applications, or connect to external MCP servers as a client. Send notifications via Telegram, Slack, or SMTP.
 
-- **Chat agent** — answers questions strictly based on indexed data (no hallucinations or guessing)
-- **Index command** — `/index <path|url> [-m <message>]` indexes documents directly from the chat REPL
-- **Fetch command** — `/fetch <url> [file]` retrieves and displays content from URLs
+## What it does
+
+- **Chat** — interactive REPL with multi-turn conversation and automatic context compaction
+- **Shell** — execute shell commands directly without LLM in the same line as your chat message (e.g., `ls -la`, `git status`, `cat file.txt`)
+- **Index** — `/index <file|url>` adds documents to your RAG knowledge base; documents become immediately available to the AI agent for answering questions
 - **Skills** — customize agent behavior with reusable skill files for specialized tasks
 - **Subagents** — spawn specialized agents for complex tasks (exploration, research, parallel work)
-
-> Web pages are cleaned of ads, navigation, and other noise, then processed through readability extraction and converted to Markdown. Confluence URLs (both standard and short links) are also supported via the `confluence` block. JIRA issues are supported via the `jira` block. GitLab merge requests (including file changes) are supported via the `gitlab` block. GitHub repositories, files, and directory trees are supported via the `github` block.
-
-Supported file formats for indexing: `.md`, `.txt`, `.csv`, `.tsv`, `.docx`, `.pdf`, `.pages`, `.odt`, `.pptx`, `.xlsx`, and `.html`. See [docs/file_codecs.md](./docs/file_codecs.md) for complete format support and codec details.
+- **Integrations** — Confluence, JIRA, GitHub, GitLab (all optional, disabled by default); when enabled, simply provide a URL to a page or resource, and the system automatically detects the platform and fetches the content as markdown for AI agent
+- **Smart reading** - Transparent read a wide range of file formats (`.md`, `.txt`, `.csv`, `.tsv`, `.docx`, `.pdf`, `.pages`, `.odt`, `.pptx`, `.xlsx`, `.html`, `.eml`, `.epub`, `.numbers`, `.ipynb`, `.key`) and convert into markdown. For a complete list of supported formats and their available modes, see [file_codecs.md](file_codecs.md).
+- **MCP support** — go-magnetar works both as an MCP (Model Context Protocol) server and as an MCP client: expose your tools to other MCP-compatible applications, or connect to external MCP servers to extend the agent with third-party capabilities; see [docs/mcp_mode.md](./mcp_mode.md) (server) and [docs/mcp_client.md](./mcp_client.md) (client) for complete documentation
+- **Notifications** — send informational messages via SMTP, Telegram, and Slack
 
 ## Skills
 
@@ -74,10 +76,10 @@ See [docs/skill.md](./skill.md) for complete skill documentation.
 
 ## Requirements
 
-- Go 1.27.3
+- Go 1.27.5
 - API key for any OpenAI-compatible provider (for LLM, embedding model, and optionally for web content cleaning)
 
-**Note:** Qdrant is **no longer required**. The default vector store is **Chromem** (built-in, in-memory with optional persistence). Qdrant is available as an optional external store for production deployments.
+**Note for Windows users:** To run go-magnetar on MS Windows, you need either [WSL](https://learn.microsoft.com/en-us/windows/wsl/install) (Windows Subsystem for Linux) or [Cygwin](https://www.cygwin.com/). go-magnetar is built for Unix-like environments and requires these compatibility layers for native Windows execution.
 
 ### Vector Stores
 
@@ -175,7 +177,7 @@ It supports the /index and /fetch commands and chat commands like /help, /exit..
 
 ## CLI
 
-Configuration file is always loaded from `~/.go-magnetar/config.yml`.
+Configuration file is always loaded from `~/.go-magnetar/config.yml` or a custom directory set via `--config-dir` flag or `MAGNETAR_CONFIG_DIR` environment variable.
 
 ### `-p/--profile` — select configuration profile
 
@@ -195,13 +197,49 @@ Reads input from the specified file, sends it to the agent, prints the answer, a
 
 > **Note:** In `-f/--file` mode, text preprocessors are applied but chat commands (e.g., `/readonly`, `/fetch`, `/index`) are not available. The text preprocessor expands placeholders like `{{home}}`, `{{uuid}}`, `{{date}}`, `{{now}}`, and `{{file:filename}}`.
 
-### `--enable-timing` — show execution time
+### `-a/--agent` — start chat with a selected agent
 
 ```
-go-magnetar --enable-timing
+go-magnetar -a <agent>
+```
+
+Starts the interactive chat with a selected agent. Available agents: `generic`, `review`, `gocoder`, `docs_writer`, `security_scanner`, `unix_cli_ux_auditor`, `explorer`, `make_issue`, `manager`.
+
+> **Note:** The `-a` flag can be combined with other flags like `-p` (profile) and `--skill` (skill).
+
+### `-d/--daemon` — run as background daemon
+
+```
+go-magnetar --daemon --mcp
+```
+
+Run go-magnetar as a background daemon in detached mode. This is useful for long-running server processes.
+
+> **Note:** Daemon mode is only available for MCP servers running over HTTP/HTTPS. You must use the `--mcp` flag along with `--daemon`.
+
+
+```
 ```
 
 Prints the execution time after every answer (`— Execution time: 1.234s`). The flag only sets the starting value: the `/timing on|off` chat command still turns the display on and off during the session.
+
+### `--config-dir` — set configuration directory
+
+```
+go-magnetar --config-dir <path>
+```
+
+Set the configuration directory where config files and user skills/agents are stored. Default is `~/.go-magnetar`. Can also be set via `MAGNETAR_CONFIG_DIR` environment variable.
+
+Example:
+```bash
+# Use custom config directory
+go-magnetar --config-dir ~/.custom-config
+
+# Or set via environment variable
+export MAGNETAR_CONFIG_DIR=~/.custom-config
+go-magnetar
+```
 
 ## Commands
 

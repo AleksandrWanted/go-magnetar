@@ -6,6 +6,8 @@ internal/
   config/config.go               — YAML config loading, printer initialization
   template/
     template.go                  — config directory creation and template synchronization (embed.FS)
+  config/sum/
+    sum.go                       — checksum database management for config files (SHA512, JSON)
   chunk/chunk.go                 — text chunking (UTF-8, paragraph/heading boundaries)
   plugin/
     plugin.go                    — Plugin, Hub, AgentHandle interfaces;
@@ -25,7 +27,6 @@ internal/
       new/plugin.go              — /new   (calls AgentHandle.Reset())
       compact/plugin.go          — /compact (calls AgentHandle.Compact())
       stat/plugin.go             — /stat  (reads AgentHandle.Messages() + Config())
-      less/plugin.go             — /less  (view last answer with less)
       write/plugin.go            — /write (write content to file)
       version/plugin.go          — /version (print version)
       readonly/plugin.go         — /readonly (toggle readonly mode)
@@ -37,11 +38,11 @@ internal/
       session/save/plugin.go     — /session.save (save conversation session to file)
       profile/plugin.go          — /profile (show/switch profile)
       edit/plugin.go             — /confluence.edit (edit Confluence page)
-    agent/plugin.go              — agent_XXX LLM tools for subagents (init → Register)
+    agent/plugin.go              — agent_XXX LLM tools for agent invocation
     last_response/plugin.go      — last_response LLM tool (init → Register)
     jira/plugin.go               — jira_task_get LLM tool (init → Register)
     cve/plugin.go                — cve LLM tool (init → Register)
-    system/plugin.go             — exec, ssh, system_date, system_grep LLM tools (init → Register)
+    system/plugin.go             — exec, ssh, date, system_grep LLM tools (init → Register)
     confluence/plugin.go         — confluence_page_fetch LLM tool (init → Register)
     github/plugin.go             — github_repo/file/issue/milestone/pull_request/release LLM tools
     gitlab/plugin.go             — gitlab_repo/file/tree/mr LLM tools
@@ -58,13 +59,13 @@ internal/
       store.go                   — Qdrant vector store implementation
     web/fetch.go                 — web_fetch tool; HTML fetching and conversion to Markdown
     generic/generic.go           — file_read, file_list, file_write, system_grep, tools
-    agent/agent.go               — agent_XXX tool for subagent invocation
+    agent/agent.go               — agent_XXX tool for agent invocation
     lastresponse/response.go     — last_response tool for conversation history
     system/
-      date/date.go               — system_date tool (returns current date)
+      date/date.go               — date tool (returns current date)
       grep/grep.go               — system_grep tool (system grep/ripgrep wrapper)
     exec/exec.go                 — exec tool (shell command execution with security guard)
-    ssh/ssh.go                   — ssh tool (secure shell command execution)
+    ssh/ssh.go                   — ssh tool (secure shell command execution with real-time streaming output)
     confluence/
       fetch.go                   — confluence_page_fetch tool
       edit.go                    — confluence edit tool
@@ -79,9 +80,11 @@ internal/
   agent/
     guard/agent.go               — security guard for exec commands
     indexer/indexer.go           — indexer agent (used by /index command)
-    chat/agent.go                — chat agent, REPL, tool-use loop, agentHandle adapter
+    agent.go                     — main agent, REPL, tool-use loop
+    agent_handler.go             — agent handler for chat command integration
+    context.go                   — agent context management
+    context_text.go              — agent context text templates
     summarizer/summarizer.go     — history compression agent
-    subagent/agent.go            — subagent for agent_XXX tool invocation
     tools.go                     — tool registration and tool store interface
     store.go                     — agent and response store interfaces
 ```
@@ -95,6 +98,10 @@ main()
   cmd.Execute()
   ├── kong.Parse(cli, ...)             — parses flags
   ├── template.EnsureConfigDir(home)   — creates ~/.go-magnetar/ and syncs templates
+  │     └── sum.Load(configDir)        — loads checksum database
+  │     └── copyDir()                  — copies templates with checksum tracking
+  │           └── sum.DeliverFile()    — delivers file with checksum check
+  │                 └── sum.Save()     — saves checksum database
   ├── config.Load(path)                — loads YAML
   ├── printer.New(verbose)             — initializes printer
   ├── plugin.InitAll(State{Config})
@@ -120,10 +127,10 @@ plugin.InitAll(State{Config})
   └── Load skills from ~/.go-magnetar/skills and ./.go-magnetar/skills
         └── Parse SKILL.md files
               └── Extract YAML frontmatter (name, description, disable)
-                    └── Load skill content for ChatAgent
+                    └── Load skill content for Agent
 ```
 
-### Skill Integration in Chat Agent
+### Skill Integration in Agent
 
 When a skill is applied via `/skill <name>` command:
 
@@ -163,8 +170,9 @@ Project skills have priority over user skills. If a skill with the same name exi
           --> for each chunk:
                 --> rag.RagSave(chunk, prepend)
                       --> prepend + "\n" + chunk (if prepend set)
-                      --> contentUUID(chunk) -\> UUID v5 (deterministic)
-                      --> embed(chunk)        -\> []float32
+                      --> contentUUID(chunk) -\-> UUID v5 (deterministic)
+                      --> embed(chunk)        -\-> []float32, promptTokens
+                      --> agent.TotalGeneratedTokens.Add(promptTokens)
                       --> store.Upsert(id, vector, payload{text: chunk})
                             --> chromem: DB.AddDocument()  (built-in)
                             --> qdrant:  client.Upsert()    (external)
@@ -211,7 +219,7 @@ REPL --> user_input
                                  --> return joined top-N texts
                                  --> store.Search(queryVector)  (chromem/qdrant)
                      --> web_fetch:  fetch -> HTML cleanup -> Readability extraction -> Markdown
-                    --> file_*:     sandboxed filesystem ops
+                    --> file_*:     FileGuard-controlled filesystem ops
    --> output answer to stdout
 ```
 
@@ -272,7 +280,7 @@ When both `limit` and `offset` are `0`, the entire file is read using the optimi
 
 ### Supported file formats
 
-The `file_read` tool supports the following file formats. See [docs/file_codecs.md](./docs/file_codecs.md) for a complete list of supported formats and codec implementation details:
+The `file_read` tool supports the following file formats. See [file_codecs.md](file_codecs.md) for a complete list of supported formats and codec implementation details:
 
 | Format | Description |
 |---|---|
@@ -283,6 +291,7 @@ The `file_read` tool supports the following file formats. See [docs/file_codecs.
 | `.docx` | Microsoft Word documents |
 | `.pdf` | PDF documents |
 | `.odt` | OpenOffice Writer documents |
+| `.epub` | EPUB electronic books |
 | `.pptx` | PowerPoint presentations |
 | `.xlsx` | Excel files |
 
@@ -389,10 +398,10 @@ plugin.InitAll(State{Config})
   └── Load skills from ~/.go-magnetar/skills and ./.go-magnetar/skills
         └── Parse SKILL.md files
               └── Extract YAML frontmatter (name, description, disable)
-                    └── Load skill content for ChatAgent
+                    └── Load skill content for Agent
 ```
 
-### Skill Integration in Chat Agent
+### Skill Integration in Agent
 
 When a skill is applied via `/skill <name>` command:
 
@@ -445,12 +454,11 @@ type Plugin interface {
 
 type State struct {
     Config           *config.Config
-    Root             *os.Root // sandboxed filesystem; nil in the indexer context.
+    Root             FileGuard // directory-based access control; nil in the indexer context.
     Printer          printer.Printer
     ReadOnly         bool                    // if true, disable file write operations.
     SkillStore       SkillStore              // skill storage interface.
     ResponseStore    ResponseStore           // response storage interface (circular buffer with capacity DefaultResponseStoreSize).
-    TimingEnabled    atomic.Bool             // if true, the chat REPL prints how long each answer took (/timing, --enable-timing).
     ToolStore        *tools.Store            // universal tool store.
     AgentStore       AgentStore              // agent storage interface.
     RequesterFactory requester.ClientFactory // HTTP client factory.
@@ -505,7 +513,8 @@ type Agent struct {
     Profile        string
     AvailableTools []string
     Disable        bool
-    Subagents      []string
+    LoadContext    bool
+    Temperature    *float64
 }
 
 type Skill struct {
@@ -515,6 +524,14 @@ type Skill struct {
     Enable      bool
 }
 ```
+
+## File Access Control
+
+go-magnetar implements a directory-based access control system through the `FileGuard` component in `internal/security/file.go`. This system provides fine-grained control over file system access, replacing the previous `os.Root` sandboxing approach.
+
+FileGuard evaluates file paths against configurable directory rules with three access modes (`rw`, `ro`, `deny`), uses priority-based matching (longest path wins), and enforces a deny-by-default policy.
+
+See [FileGuard Documentation](./security/file-guard.md) for complete details on architecture, configuration, the `Check` API, and integration examples.
 
 ## Logging
 
@@ -550,3 +567,68 @@ type Store interface {
 ```
 
 The `rag.New()` factory creates the appropriate store based on `rag.store.type` from config.
+
+## Checksum Management System
+
+The `internal/config/sum` package implements a checksum database to protect configuration files from accidental overwrites:
+
+### Purpose
+
+When go-magnetar starts, it synchronizes template files to the user's config directory (`~/.go-magnetar/`). The checksum system ensures that:
+
+1. **New files** are written without overwriting existing user configurations
+2. **Modified files** are not overwritten if the user has customized them
+3. **Template updates** are only applied when safe (no user changes)
+
+### How It Works
+
+1. **Checksum Database** (`sum.db`)
+   - JSON file stored at `{configDir}/sum.db`
+   - Maps relative file paths to SHA512 checksums
+   - Example: `{"config.yml": "cf83e1357eefb8bdf1542850d66d8007..."}`
+
+2. **Delivery Process**
+   - When delivering a template file, the system:
+     1. Loads the checksum database
+     2. Computes checksum of new content
+     3. Checks if target file exists
+     4. Applies delivery rules:
+        - File doesn't exist → Write file, add checksum
+        - File exists + checksum matches → Skip (no changes)
+        - File exists + checksum mismatch → Error (don't overwrite)
+        - File exists + no checksum → Error (unknown file)
+
+3. **Error Handling**
+   - Delivery failures are logged as warnings
+   - User modifications are preserved
+   - Database save errors don't block delivery (non-blocking)
+
+### Integration with Template System
+
+The checksum system is used internally by `internal/template/template.go`:
+
+```go
+func deliverFileWithChecksum(baseDir string, embedPath string, localName string) error {
+    data, err := templatesFS.ReadFile(embedPath)
+    if err != nil {
+        return err
+    }
+
+    localPath := filepath.Join(baseDir, localName)
+
+    // Deliver file with checksum management
+    return sum.DeliverFile(baseDir, embedPath, localPath, data)
+}
+```
+
+### API Overview
+
+| Function | Description |
+|---|---|
+| `Load(configDir)` | Load checksum database from `{configDir}/sum.db` |
+| `Save(configDir)` | Save checksum database to `{configDir}/sum.db` |
+| `DeliverFile(...)` | Deliver file with checksum check (main entry point) |
+| `ComputeFileChecksum(filePath)` | Compute SHA512 checksum for a file |
+| `ComputeFileChecksumFromBytes(content)` | Compute SHA512 checksum for byte content |
+
+See [checksum.md](./checksum.md) for complete API documentation.

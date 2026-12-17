@@ -9,31 +9,12 @@ import (
 	"testing"
 
 	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
 	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
 	"github.com/wmentor/go-magnetar/internal/response"
 	"github.com/wmentor/go-magnetar/internal/tools"
 	"github.com/wmentor/go-magnetar/internal/types"
 )
-
-func newTestTools(t *testing.T, yaml string, readOnly bool) *Tool {
-	t.Helper()
-
-	path := filepath.Join(t.TempDir(), "config.yml")
-	if err := os.WriteFile(path, []byte("version: \"1.0\"\n"+yaml), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, err := config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	responseStore := response.New(plugin.DefaultResponseStoreSize)
-
-	return New(cfg, nil, nil, nil, &plugin.State{Config: cfg, ReadOnly: readOnly, ResponseStore: responseStore})
-}
 
 func gzipCompress(t *testing.T, data []byte) []byte {
 	t.Helper()
@@ -372,6 +353,12 @@ func TestFileReadErrors(t *testing.T) {
 	if err == nil {
 		t.Errorf("Exec(somedir) expected failure")
 	}
+	if !strings.Contains(err.Error(), "path is a directory") {
+		t.Errorf("Exec(somedir) error should mention directory: %v", err)
+	}
+	if !strings.Contains(err.Error(), "file_list") {
+		t.Errorf("Exec(somedir) error should suggest file_list tool: %v", err)
+	}
 }
 
 func newTestToolsWithRoot(t *testing.T) (*Tool, *os.Root) {
@@ -397,6 +384,24 @@ func newTestToolsWithRoot(t *testing.T) (*Tool, *os.Root) {
 	responseStore := response.New(plugin.DefaultResponseStoreSize)
 	// Create a valid printer and request factory for tests
 	p := printer.GetDefault()
-	clientFactory := requester.NewFactory()
-	return New(cfg, p, clientFactory, rootFS, &plugin.State{Config: cfg, ReadOnly: false, ResponseStore: responseStore}), rootFS
+	return New(cfg, p, &plugin.State{Config: cfg, ReadOnly: false, ResponseStore: responseStore, Root: rootFS}), rootFS
+}
+
+//nolint:paralleltest // the read counter is process-global, so this test must run alone.
+func TestFileReadIncrementsReadStat(t *testing.T) {
+	// No t.Parallel(): the read counter is process-global, so this test must
+	// not overlap with other tests in this package that also increment it.
+	g, rootFS := newTestToolsWithRoot(t)
+
+	if err := rootFS.WriteFile("stat.txt", []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	before := tools.GetReadStat()
+	if _, err := g.Exec(t.Context(), &FileReadParams{Filename: "stat.txt"}); err != nil {
+		t.Fatalf("Exec(stat.txt) failed: %v", err)
+	}
+	if got := tools.GetReadStat(); got != before+1 {
+		t.Fatalf("GetReadStat() = %d, want %d", got, before+1)
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/wmentor/go-magnetar/internal/common"
 	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
+	"github.com/wmentor/go-magnetar/internal/tools"
 )
 
 func init() {
@@ -20,7 +22,18 @@ func init() {
 }
 
 type Plugin struct {
-	idx *indexer.Indexer
+	idx   *indexer.Indexer
+	state *plugin.State
+}
+
+// IndexParams represents parameters for the index tool.
+type IndexParams struct {
+	Source  string `json:"source" jsonschema_description:"Path to file, URL, or repository name (e.g., 'owner/repo' for GitHub/GitLab repos) to index into RAG knowledge base"` //nolint:lll // ok.
+	Comment string `json:"comment" jsonschema_description:"Optional context or metadata to prepend to each chunk"`
+}
+
+type IdxTabParams struct {
+	Config string `json:"config" jsonschema_description:"Path to configuration file"`
 }
 
 // activeIndexer holds the indexer created during plugin init. Batch mode
@@ -38,13 +51,11 @@ func (p *Plugin) Init(s *plugin.State, hub plugin.Hub) error {
 		return nil
 	}
 
-	root, err := os.OpenRoot("/")
-	if err != nil {
-		return fmt.Errorf("indexcmd: failed to open root: %w", err)
-	}
-	defer root.Close()
+	p.state = s
 
-	p.idx, err = indexer.New(s.Config, root, s)
+	var err error
+
+	p.idx, err = indexer.New(s.ConcreteConfig(), s)
 	if err != nil {
 		return fmt.Errorf("indexcmd: failed to create indexer: %w", err)
 	}
@@ -65,13 +76,23 @@ func (p *Plugin) Init(s *plugin.State, hub plugin.Hub) error {
 		Execute: p.executeTab,
 	})
 
+	if !s.ReadOnly {
+		s.ToolStore.RegisterOurToolMCP("index", "Indexes files, URLs, or repositories into the RAG knowledge base for search and retrieval. "+
+			"Accepts file paths, URLs, or repository names (e.g., 'owner/repo' for GitHub/GitLab repos), with optional comment for chunk context.",
+			p.IndexToolMCP)
+
+		s.ToolStore.RegisterOurToolMCP("idxtab", "Index multiple files/URLs from a JSON lines file (one per line, format: "+
+			"{\"source\":\"path|url\",\"message\":\"text\"})",
+			p.idxTabMCP)
+	}
+
 	return nil
 }
 
 func (p *Plugin) execute(ctx context.Context, params *plugin.ChatCommandInput) (*plugin.ChatCommandResponse, error) {
 	args := params.Args
 	if args == "" {
-		return nil, fmt.Errorf("usage: /index <path|url> [-r|--recursive] [-m <message>]")
+		return nil, errors.New("usage: /index <path|url> [-r|--recursive] [-m <message>]")
 	}
 
 	opts, err := parseIndexArgs(args)
@@ -87,7 +108,7 @@ func (p *Plugin) execute(ctx context.Context, params *plugin.ChatCommandInput) (
 		return plugin.NopChatCommandResponse, nil
 	case isDir(opts.target):
 		if !opts.recursive {
-			return nil, fmt.Errorf("target is a directory, use -r or --recursive for recursive indexing")
+			return nil, errors.New("target is a directory, use -r or --recursive for recursive indexing")
 		}
 
 		err := p.idx.IndexDirectory(opts.target, opts.message)
@@ -102,6 +123,48 @@ func (p *Plugin) execute(ctx context.Context, params *plugin.ChatCommandInput) (
 	}
 
 	return plugin.NopChatCommandResponse, nil
+}
+
+func (p *Plugin) IndexToolMCP(ctx context.Context, params *IndexParams) (any, error) {
+	if params.Source == "" {
+		return nil, errors.New("invalid value of source param")
+	}
+
+	switch {
+	case isURL(params.Source):
+		if err := p.idx.IndexURL(params.Source, params.Comment); err != nil {
+			return nil, fmt.Errorf("index URL failed: %w", err)
+		}
+	case isDir(params.Source):
+		return nil, fmt.Errorf("source %q must be url of file", params.Source)
+	default:
+		if err := p.idx.IndexFile(params.Source, params.Comment); err != nil {
+			return nil, fmt.Errorf("index file failed: %w", err)
+		}
+	}
+
+	return &tools.Response{Status: "SUCCESS", Result: "indexed"}, nil
+}
+
+func (p *Plugin) IdxTabToolMCP(ctx context.Context, params *IndexParams) (any, error) {
+	if params.Source == "" {
+		return nil, errors.New("invalid value of source param")
+	}
+
+	switch {
+	case isURL(params.Source):
+		if err := p.idx.IndexURL(params.Source, params.Comment); err != nil {
+			return nil, fmt.Errorf("index URL failed: %w", err)
+		}
+	case isDir(params.Source):
+		return nil, fmt.Errorf("source %q must be url of file", params.Source)
+	default:
+		if err := p.idx.IndexFile(params.Source, params.Comment); err != nil {
+			return nil, fmt.Errorf("index file failed: %w", err)
+		}
+	}
+
+	return &tools.Response{Status: "SUCCESS", Result: "indexed"}, nil
 }
 
 func isURL(s string) bool {
@@ -189,7 +252,7 @@ func ProcessJSONL(idx *indexer.Indexer, filename string) (int, int, error) {
 	scanner := bufio.NewScanner(file)
 	count, failed := 0, 0
 
-	for scanner.Scan() {
+	for scanner.Scan() { //nolint:dupl // ok.
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -230,4 +293,66 @@ func (p *Plugin) executeTab(ctx context.Context, params *plugin.ChatCommandInput
 	printer.Print(printer.IconDone, fmt.Sprintf("idxtab: done, %d indexed, %d failed", count, failed))
 
 	return plugin.NopChatCommandResponse, nil
+}
+
+func (p *Plugin) idxTabMCP(_ context.Context, params *IdxTabParams) (any, error) {
+	if params == nil {
+		return nil, errors.New("invalid value of params")
+	}
+
+	filename := common.ExpandHome(strings.TrimSpace(params.Config))
+
+	if !filepath.IsAbs(filename) {
+		return nil, errors.New("expected absolute filename")
+	}
+
+	file, err := os.Open(filename)
+	if err != nil {
+		return nil, fmt.Errorf("open file error: %w", err)
+	}
+	defer file.Close()
+
+	workDir := filepath.Dir(filename)
+
+	scanner := bufio.NewScanner(file)
+	count := 0
+
+	for scanner.Scan() { //nolint:dupl // later.
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+
+		var entry Entry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			printer.Error("json parse error", "line", line, "error", err)
+			continue
+		}
+
+		source := entry.Source
+		message := entry.Message
+
+		if strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://") {
+			if err := p.idx.IndexURL(source, message); err != nil {
+				printer.Error("index URL failed", "url", source, "error", err)
+				continue
+			}
+		} else {
+			if !filepath.IsAbs(source) {
+				source = filepath.Join(workDir, source)
+			}
+			if err := p.idx.IndexFile(source, message); err != nil {
+				printer.Error("index file failed", "file", source, "error", err)
+				continue
+			}
+		}
+
+		count++
+	}
+
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("scan error: %w", err)
+	}
+
+	return &tools.Response{Status: "success", Result: "DONE"}, nil
 }

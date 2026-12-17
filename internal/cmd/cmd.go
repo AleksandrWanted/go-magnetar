@@ -7,34 +7,53 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/alecthomas/kong"
 	"github.com/pkg/errors"
 	"github.com/sashabaranov/go-openai"
 
-	"github.com/wmentor/go-magnetar/internal/agent"
-	"github.com/wmentor/go-magnetar/internal/agent/chat"
+	chat "github.com/wmentor/go-magnetar/internal/agent"
 	"github.com/wmentor/go-magnetar/internal/config"
+	"github.com/wmentor/go-magnetar/internal/flow"
+	"github.com/wmentor/go-magnetar/internal/fork"
+	"github.com/wmentor/go-magnetar/internal/http/processor"
 	indexcmd "github.com/wmentor/go-magnetar/internal/plugins/indexcmd"
 	"github.com/wmentor/go-magnetar/internal/http/requester"
+	"github.com/wmentor/go-magnetar/internal/mask"
+	mcpstorage "github.com/wmentor/go-magnetar/internal/mcp/storage"
 	"github.com/wmentor/go-magnetar/internal/plugin"
 	skillplugin "github.com/wmentor/go-magnetar/internal/plugins/chatcmd/skill"
-	version "github.com/wmentor/go-magnetar/internal/plugins/chatcmd/version"
 	"github.com/wmentor/go-magnetar/internal/printer"
+	"github.com/wmentor/go-magnetar/internal/printer/multi"
 	"github.com/wmentor/go-magnetar/internal/response"
+	"github.com/wmentor/go-magnetar/internal/security"
 	"github.com/wmentor/go-magnetar/internal/skill"
+	"github.com/wmentor/go-magnetar/internal/store"
 	"github.com/wmentor/go-magnetar/internal/template"
+	"github.com/wmentor/go-magnetar/internal/terminal"
 	"github.com/wmentor/go-magnetar/internal/tools"
+	"github.com/wmentor/go-magnetar/internal/tui"
+	"github.com/wmentor/go-magnetar/internal/version"
 )
 
 type Globals struct {
-	File     string `short:"f" type:"path" help:"Input file"`
-	Idxtab   string `name:"idxtab" type:"path" help:"Batch-index a JSONL file (entries with source url or path) into the RAG store and exit"`
-	Profile  string `short:"p" help:"Profile name to use"`
-	Skill    string `help:"Skill name to apply at startup"`
-	Session  string `type:"path" help:"Load conversation session from file"`
-	ReadOnly bool   `long:"read-only" help:"Run in read-only mode"`
-	Timing   bool   `name:"enable-timing" help:"Show the execution time of every answer"`
+	ConfigDir string   `help:"config directory" env:"MAGNETAR_CONFIG_DIR" type:"path" default:"~/.go-magnetar"`
+	File      string   `short:"f" type:"path" help:"Input file"`
+	Idxtab    string   `name:"idxtab" type:"path" help:"Batch-index a JSONL file (entries with source url or path) into the RAG store and exit"`
+	Profile   string   `short:"p" help:"Profile name to use"`
+	Agent     string   `long:"agent" short:"a" default:"generic" help:"Agent name"`
+	Skill     string   `help:"Skill name to apply at startup"`
+	Session   string   `type:"path" help:"Load conversation session from file"`
+	ReadOnly  bool     `long:"read-only" help:"Run in read-only mode"`
+	MCP       bool     `help:"launch in MCP server mode"`
+	Server    bool     `help:"launch in HTTP server mode"`
+	Daemon    bool     `long:"daemon" short:"d" help:"Run as daemon"`
+	NoStream  bool     `long:"no-stream" help:"Disable streaming"`
+	AuditLog  bool     `long:"audit-log" help:"Enable audit logging to file"`
+	Prompt    []string `arg:"" optional:"" help:"Prompt to execute directly"`
+	Version   bool     `short:"v" help:"Show version"`
 }
 
 type cli struct {
@@ -45,34 +64,49 @@ func Execute() error {
 	root := &cli{}
 	kong.Parse(root,
 		kong.Name("go-magnetar"),
-		kong.Description("RAG indexer and AI chat agent"),
+		kong.Description("Multi-agent TUI: agents, knowledge base, MCP server, codecs and security"),
 		kong.UsageOnError(),
 		kong.Bind(&root.Globals),
 	)
 
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return fmt.Errorf("get home dir error: %w", err)
+	if root.Version {
+		fmt.Println(versionString())
+		return nil
 	}
 
-	// Project-local config wins: if <cwd>/.go-magnetar/config.yml exists,
-	// run against it (config, plugins and RAG store stay inside the project).
-	// Otherwise fall back to the home directory config.
+	var prompt strings.Builder
+
+	for _, item := range root.Prompt {
+		if v := strings.TrimSpace(item); v != "" {
+			if prompt.Len() > 0 {
+				prompt.WriteString("\n")
+			}
+			prompt.WriteString(v)
+		}
+		if prompt.Len() > 0 {
+			prompt.WriteString("\n\n")
+		}
+	}
+
+	isPipe := terminal.IsStdinPipe()
+
+	// Project-local config wins: if <cwd>/.go-magnetar/config.yml exists, run
+	// against it (config, plugins, skills and RAG store stay inside the project).
+	// Otherwise fall back to the config directory (root.ConfigDir).
 	workDir, err := os.Getwd()
 	if err != nil {
 		return fmt.Errorf("get work dir error: %w", err)
 	}
 
+	configPath := filepath.Join(root.ConfigDir, "config.yml")
 	localConfig := filepath.Join(workDir, ".go-magnetar", "config.yml")
-	configPath := filepath.Join(homeDir, ".go-magnetar", "config.yml")
-
-	if _, err := os.Stat(localConfig); err == nil {
+	if _, statErr := os.Stat(localConfig); statErr == nil {
 		configPath = localConfig
-	} else {
-		// Ensure config directory and sync templates
-		if err := template.EnsureConfigDir(homeDir); err != nil {
-			return fmt.Errorf("ensure config dir error: %w", err)
-		}
+	}
+
+	// Ensure config directory and sync templates
+	if err := template.EnsureConfigDir(root.ConfigDir, printer.GetDefault()); err != nil {
+		return fmt.Errorf("ensure config dir error: %w", err)
 	}
 
 	cfg, err := config.Load(configPath)
@@ -80,60 +114,159 @@ func Execute() error {
 		return err
 	}
 
+	if root.Daemon {
+		if !root.MCP && !root.Server && cfg.String("mcp.mode") != "http" {
+			return errors.New("Daemon mode is only available for MCP servers running over HTTP/HTTPS.")
+		}
+		fork.Fork()
+	}
+
 	if root.Profile != "" {
 		_ = cfg.SetProfile(root.Profile)
 	}
 
-	printer.SetDefault(printer.New(os.Stdout, false))
+	if root.MCP || root.Server || isPipe || prompt.Len() > 0 {
+		printer.SetDefault(printer.New(io.Discard, false))
+	} else {
+		printer.SetDefault(printer.New(os.Stderr, false))
+	}
 
-	if root.File == "" {
-		version.PrintVersion(cfg.ProfileParamString("llm.model"))
-		printEnabledModules(printer.GetDefault(), cfg)
+	// Stage 1.5: Audit log setup — open log file if audit-log is enabled.
+	// Multi-printer creation is deferred until after we know if we're in interactive mode.
+	var auditFile *os.File
+	if root.AuditLog {
+		logsDir := filepath.Join(root.ConfigDir, "logs")
+		if err := os.MkdirAll(logsDir, 0o755); err != nil {
+			return fmt.Errorf("audit-log: create logs directory: %w", err)
+		}
+
+		logName := fmt.Sprintf("log-%s.log", time.Now().Format("2006-01-02-15-04"))
+		logPath := filepath.Join(logsDir, logName)
+
+		var err error
+		auditFile, err = os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return fmt.Errorf("audit-log: open log file: %w", err)
+		}
+		defer auditFile.Close()
 	}
 
 	skillStore := skill.NewStore(
-		filepath.Join(homeDir, ".go-magnetar", "skills"),
+		filepath.Join(root.ConfigDir, "skills"),
 		filepath.Join(workDir, ".go-magnetar", "skills"),
 	)
 
-	agentStore := agent.NewStore(
-		filepath.Join(homeDir, ".go-magnetar", "agents"),
+	agentStore := chat.NewStore(
+		filepath.Join(root.ConfigDir, "agents"),
 		filepath.Join(workDir, ".go-magnetar", "agents"),
 	)
 
 	responseStore := response.New(plugin.DefaultResponseStoreSize) // circular buffer with capacity DefaultResponseStoreSize
 
-	rootFS, err := os.OpenRoot(workDir)
+	rootFS, err := security.NewFileGuard(workDir, cfg)
 	if err != nil {
-		return fmt.Errorf("open work dir error: %w", err)
+		return fmt.Errorf("create file guard error: %w", err)
 	}
 	defer rootFS.Close()
 
-	// Provide the agent's working-directory root to plugins that need
-	// filesystem access (generic file tools, web preprocessor).
-	plugin.SetRoot(rootFS)
+	printer.Verbose(cfg.Bool("verbose") && root.File == "" && !root.MCP && prompt.Len() == 0 && !isPipe)
 
-	printer.Verbose(cfg.Bool("verbose") && root.File == "")
+	maskService := mask.NewService(cfg)
+	toolStore := tools.NewStore(maskService)
 
-	toolStore := tools.NewStore()
+	// For interactive TUI mode, we'll use a special printer that sends messages to the TUI
+	// For non-interactive modes, use the standard printer
+	isInteractive := root.File == "" && !isPipe && prompt.Len() == 0 && !root.MCP && !root.Server
+
+	var currentPrinter printer.Printer
+	if isInteractive {
+		// Create TUI printer without program yet (will be set later in tui.Run)
+		tuiPrinter := tui.NewTUIPrinter(nil, printer.GetDefault(), cfg.Bool("verbose"))
+		if root.AuditLog {
+			// In interactive mode with audit log, wrap TUI printer and file printer
+			filePrinter := printer.New(auditFile, true)
+			currentPrinter = multi.New(tuiPrinter, filePrinter)
+		} else {
+			currentPrinter = tuiPrinter
+		}
+		printer.SetDefault(currentPrinter)
+	} else {
+		if root.AuditLog {
+			// In non-interactive mode with audit log, wrap default printer and file printer
+			filePrinter := printer.New(auditFile, true)
+			defaultPrinter := printer.GetDefault()
+			multiPrinter := multi.New(defaultPrinter, filePrinter)
+			printer.SetDefault(multiPrinter)
+			currentPrinter = multiPrinter
+		} else {
+			currentPrinter = printer.GetDefault()
+		}
+	}
 
 	state := &plugin.State{
 		Config:           cfg,
 		ReadOnly:         root.ReadOnly,
+		ModeServer:       root.MCP || root.Server,
+		Stream:           isInteractive && !root.NoStream, // Enable streaming for interactive TUI mode
 		SkillStore:       skillStore,
 		ResponseStore:    responseStore,
 		ToolStore:        toolStore,
-		RequesterFactory: requester.NewFactory(),
-		Printer:          printer.GetDefault(),
+		RequesterFactory: requester.NewFactory(cfg),
+		Printer:          currentPrinter,
 		AgentStore:       agentStore,
+		MaskService:      maskService,
+		Root:             rootFS,
+		WebProcStore:     processor.NewStore(),
 	}
-	state.TimingEnabled.Store(root.Timing)
+
+	// Set state in FileGuard for read-only mode enforcement.
+	// This must be called after state creation but before plugin initialization,
+	// because plugins may perform file operations during Init() that need to respect
+	// the ReadOnly flag. The FileGuard.Check() method uses state.ReadOnly to deny
+	// write operations when read-only mode is active.
+	rootFS.SetState(state)
+
+	if cfg.Bool("rag.enable") && cfg.String("rag.llm.base_url") != "" {
+		// Create store instance
+		vecStore, err := store.NewStore(cfg)
+		if err != nil {
+			return err
+		}
+		state.VectorStore = vecStore
+	}
+
+	// Initialize MCP storage
+	mcpStore := mcpstorage.New(currentPrinter)
+	mcpDir := filepath.Join(root.ConfigDir, "mcp")
+	if err := mcpStore.Load(mcpDir); err != nil {
+		return fmt.Errorf("mcp: failed to load configs: %w", err)
+	}
+	state.MCPStorage = mcpStore
+
+	// Initialize flow storage
+	flowStore := flow.NewStore(currentPrinter, newAgentStoreAdapter(agentStore, state))
+	if err := flowStore.Load(
+		filepath.Join(root.ConfigDir, "flows"),
+		filepath.Join(workDir, ".go-magnetar", "flows"),
+	); err != nil {
+		return fmt.Errorf("flow: failed to load flows: %w", err)
+	}
+	state.FlowStore = flowStore
 
 	if err := plugin.InitAll(state); err != nil {
 		return err
 	}
 
 	defer plugin.Stop()
+
+	if root.Server {
+		return serverFlow(state)
+	}
+
+	if root.MCP {
+		mcpFlow(state)
+		return nil
+	}
 
 	// Batch indexing mode: --idxtab <file> processes a JSONL index list into
 	// the RAG store and exits without starting the chat REPL.
@@ -150,10 +283,11 @@ func Execute() error {
 		return nil
 	}
 
-	agent, err := chat.New(cfg, rootFS, toolStore)
+	agent, err := chat.New(root.Agent, state, nil)
 	if err != nil {
 		return err
 	}
+	agent.SetMainFlag(true)
 
 	if root.Session != "" {
 		if err := loadSession(agent, root.Session); err != nil {
@@ -176,13 +310,16 @@ func Execute() error {
 		}
 	}
 
-	if root.File != "" {
-		data, err := readFileInput(root.File, os.Stdin)
-		if err != nil {
-			return errors.Wrapf(err, "read file %s error", root.File)
+	if root.File != "" || isPipe || prompt.Len() > 0 {
+		if root.File != "" || isPipe {
+			data, err := readFileInput(root.File, os.Stdin)
+			if err != nil {
+				return errors.Wrapf(err, "read file %s error", root.File)
+			}
+			prompt.Write(data)
 		}
 
-		txt := string(data)
+		txt := prompt.String()
 
 		if skill != nil {
 			txt = skillplugin.MakeApplySkillMessage(skill, txt)
@@ -196,7 +333,7 @@ func Execute() error {
 			}
 		}
 
-		answer, err := agent.Ask(state, txt)
+		answer, err := agent.Ask(context.Background(), txt)
 		if err != nil {
 			return errors.Wrap(err, "agent error")
 		}
@@ -206,18 +343,30 @@ func Execute() error {
 		return nil
 	}
 
-	return agent.Run(state, root.Skill)
+	// Run modern TUI
+	adapter := tui.NewChatAgentAdapter(agent, state)
+	return tui.Run(tui.Options{
+		Config:    cfg,
+		State:     state,
+		Cwd:       workDir,
+		Agent:     adapter,
+		SkillName: root.Skill,
+	})
+}
+
+func versionString() string {
+	return "go-magnetar " + version.GetVersion()
 }
 
 func readFileInput(filename string, stdin io.Reader) ([]byte, error) {
-	if filename == "-" {
+	if filename == "-" || filename == "" {
 		return io.ReadAll(stdin)
 	}
 
 	return os.ReadFile(filename)
 }
 
-func loadSession(a *chat.ChatAgent, filename string) error {
+func loadSession(a *chat.Agent, filename string) error {
 	data, err := os.ReadFile(filename)
 	if err != nil {
 		return err
@@ -230,39 +379,4 @@ func loadSession(a *chat.ChatAgent, filename string) error {
 
 	a.SetMessages(msgs)
 	return nil
-}
-
-func printEnabledModules(prnt printer.Printer, cfg *config.Config) {
-	has := false
-	if cfg.String("confluence.base_url") != "" && cfg.Bool("confluence.enable") {
-		prnt.Print(printer.IconModule, "confluence plugin is enabled")
-		has = true
-	}
-	if cfg.String("gitlab.base_url") != "" && cfg.Bool("gitlab.enable") {
-		prnt.Print(printer.IconModule, "gitlab plugin is enabled")
-		has = true
-	}
-	if cfg.String("github.base_url") != "" && cfg.Bool("github.enable") {
-		prnt.Print(printer.IconModule, "github plugin is enabled")
-		has = true
-	}
-	if cfg.Bool("guard.enable") {
-		prnt.Print(printer.IconModule, "guard plugin is enabled")
-		has = true
-	}
-	if cfg.String("jira.base_url") != "" && cfg.Bool("jira.enable") {
-		prnt.Print(printer.IconModule, "jira plugin is enabled")
-		has = true
-	}
-	if cfg.String("rag.llm.base_url") != "" && cfg.Bool("rag.enable") {
-		prnt.Print(printer.IconModule, "rag plugin is enabled")
-		has = true
-	}
-	if cfg.Bool("ssh.enable") {
-		prnt.Print(printer.IconModule, "ssh plugin is enabled")
-		has = true
-	}
-	if has {
-		prnt.EmptyLine()
-	}
 }

@@ -8,13 +8,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wmentor/go-magnetar/internal/http/requester"
+	"github.com/wmentor/go-magnetar/internal/plugin"
 )
 
 func TestGet(t *testing.T) {
 	t.Parallel()
 
 	for range 10 {
-		client := requester.Get()
+		client := requester.NewFactory(nil).Get()
 		require.NotNil(t, client)
 	}
 }
@@ -22,17 +23,17 @@ func TestGet(t *testing.T) {
 func TestNewFactory(t *testing.T) {
 	t.Parallel()
 
-	factory := requester.NewFactory()
+	factory := requester.NewFactory(nil)
 	require.NotNil(t, factory)
 
 	// Verify that factory implements ClientFactory interface
-	var _ requester.ClientFactory = factory
+	var _ plugin.ClientFactory = factory
 }
 
 func TestFactory_Get(t *testing.T) {
 	t.Parallel()
 
-	factory := requester.NewFactory()
+	factory := requester.NewFactory(nil)
 
 	// Test that Get() returns a non-nil client
 	client := factory.Get()
@@ -58,7 +59,7 @@ func TestFactory_Get(t *testing.T) {
 func TestFactory_Put(t *testing.T) {
 	t.Parallel()
 
-	factory := requester.NewFactory()
+	factory := requester.NewFactory(nil)
 
 	// Test that Put() does not panic
 	client := factory.Get()

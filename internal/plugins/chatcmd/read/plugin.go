@@ -1,12 +1,10 @@
 package readplugin
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/wmentor/go-magnetar/internal/common"
@@ -23,7 +21,7 @@ const (
 	timeout = time.Second * 30
 )
 
-var fromTest = false
+var fromTest = false //nolint:unused // used in tests.
 
 type Plugin struct {
 	state *plugin.State
@@ -53,7 +51,9 @@ func (p *Plugin) execute(ctx context.Context, params *plugin.ChatCommandInput) (
 	filename := common.ExpandHome(filepath.Clean(args))
 
 	// Create a new tool instance with nil root for unrestricted file access
-	tool := read.New(p.state.Config, p.state.Printer, p.state.RequesterFactory, nil, p.state)
+	st := p.state.Clone()
+	st.Root = nil
+	tool := read.New(p.state.ConcreteConfig(), p.state.Printer, st)
 
 	content, err := tool.Exec(ctx, &read.FileReadParams{Filename: filename})
 	if err != nil {
@@ -71,34 +71,79 @@ func (p *Plugin) execute(ctx context.Context, params *plugin.ChatCommandInput) (
 		return &plugin.ChatCommandResponse{Stdout: "Error: unexpected response type from file_read tool\n"}, nil
 	}
 
-	var result string
+	p.state.ResponseStore.Push(text)
 
-	if p.checkLess() {
-		// Use less for interactive viewing
-		stdin := bytes.NewBuffer(nil)
-		stdin.WriteString(text)
+	// Detect language for syntax highlighting
+	language := detectLanguage(filename)
 
-		cmd := exec.CommandContext(ctx, "less")
-		cmd.Stdin = stdin
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-
-		if err := cmd.Run(); err != nil {
-			result = fmt.Sprintf("Error running less: %v\n%s", err, text)
-		}
-		p.state.Printer.EmptyLine()
-	} else {
-		// Collect output for test mode
-		result = text
-	}
-
-	return &plugin.ChatCommandResponse{Stdout: result}, nil
+	return &plugin.ChatCommandResponse{
+		Stdout:   text,
+		Raw:      true, // Render as raw text to preserve line breaks
+		Language: language,
+	}, nil
 }
 
-func (p *Plugin) checkLess() bool {
-	if fromTest {
-		return false
+// detectLanguage detects the programming language from a file extension.
+// This is a local copy to avoid circular dependency with tui package.
+func detectLanguage(filename string) string {
+	ext := filepath.Ext(filename)
+	if len(ext) > 0 {
+		ext = ext[1:] // Remove the dot
 	}
-	_, err := exec.LookPath("less")
-	return err == nil
+
+	ext = strings.ToLower(ext)
+
+	// Map file extensions to language names.
+	languageMap := map[string]string{
+		"go":     "go",
+		"py":     "python",
+		"js":     "javascript",
+		"ts":     "typescript",
+		"jsx":    "javascript",
+		"tsx":    "typescript",
+		"rs":     "rust",
+		"c":      "c",
+		"cpp":    "cpp",
+		"cc":     "cpp",
+		"h":      "c",
+		"hpp":    "cpp",
+		"java":   "java",
+		"rb":     "ruby",
+		"php":    "php",
+		"swift":  "swift",
+		"kt":     "kotlin",
+		"scala":  "scala",
+		"sh":     "bash",
+		"bash":   "bash",
+		"zsh":    "bash",
+		"yaml":   "yaml",
+		"yml":    "yaml",
+		"json":   "json",
+		"xml":    "xml",
+		"html":   "html",
+		"htm":    "html",
+		"css":    "css",
+		"sql":    "sql",
+		"md":     "markdown",
+		"toml":   "toml",
+		"ini":    "ini",
+		"cfg":    "ini",
+		"lua":    "lua",
+		"r":      "r",
+		"dart":   "dart",
+		"ex":     "elixir",
+		"exs":    "elixir",
+		"erl":    "erlang",
+		"hs":     "haskell",
+		"ml":     "ocaml",
+		"pl":     "perl",
+		"pm":     "perl",
+		"groovy": "groovy",
+		"gradle": "groovy",
+	}
+
+	if lang, ok := languageMap[ext]; ok {
+		return lang
+	}
+	return ""
 }

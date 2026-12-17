@@ -3,14 +3,12 @@ package plugin
 import (
 	"context"
 	"errors"
-	"os"
-	"sync/atomic"
 
 	"github.com/sashabaranov/go-openai"
 
 	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
 	"github.com/wmentor/go-magnetar/internal/printer"
+	"github.com/wmentor/go-magnetar/internal/stream"
 	"github.com/wmentor/go-magnetar/internal/tools"
 )
 
@@ -43,19 +41,106 @@ type Plugin interface {
 	Init(s *State, hub Hub) error
 }
 
+// Store interface defines RAG operations.
+type VectorStore interface {
+	Name() string
+	RagSearch(query string) string
+	RagSave(content string, prepend string, part int) bool
+}
+
+// MCP represents a single MCP server configuration.
+// It mirrors mcp.Config to avoid importing internal/mcp in the plugin package.
+type MCP struct {
+	// Name is a unique identifier for this MCP server.
+	Name string
+	// Enable controls whether this server is active.
+	Enable bool
+	// Type specifies the connection type: "stdio" or "http".
+	Type string
+	// URL is the server endpoint for http connections.
+	URL string
+	// Command is the executable and arguments for stdio connections.
+	Command []string
+	// Env contains environment variables passed to the stdio subprocess.
+	Env map[string]string
+	// Debug enables stderr passthrough for the stdio subprocess.
+	Debug bool
+}
+
+// MCPStorage abstracts MCP server configuration loading and retrieval.
+type MCPStorage interface {
+	// Load scans the given directory for MCP server YAML configs.
+	Load(mcpDir string) error
+	// Enabled returns only configs with Enable=true.
+	Enabled() []MCP
+}
+
+// MCPStatusTracker provides information about MCP server connection status.
+// It is populated during Manager.ConnectAll and is safe to call after initialization.
+// FailedServers returns a snapshot of servers that failed to connect.
+type MCPStatusTracker interface {
+	FailedServers() []string
+}
+
 // State carries shared infrastructure injected into every plugin at Init time.
 // Named State (not Context) to avoid confusion with context.Context.
 type State struct {
-	Config           *config.Config
-	Root             *os.Root // sandboxed filesystem; nil in the indexer context.
-	Printer          printer.Printer
-	ReadOnly         bool                    // if true, disable file write operations.
-	SkillStore       SkillStore              // skill storage interface.
-	ResponseStore    ResponseStore           // response storage interface (circular buffer with capacity DefaultResponseStoreSize).
-	TimingEnabled    atomic.Bool             // if true, the chat REPL prints how long each answer took (/timing, --enable-timing).
-	ToolStore        *tools.Store            // universal tool store.
-	AgentStore       AgentStore              // agent storage interface.
-	RequesterFactory requester.ClientFactory // HTTP client factory.
+	Config           Config
+	Root             FileGuard         // sandboxed filesystem; nil in the indexer context.
+	Printer          printer.Printer   // output printer.
+	ReadOnly         bool              // if true, disable file write operations.
+	ModeServer       bool              // work in MCP mode or HTTP server mode.
+	Stream           bool              // if true, enable streaming for agent responses.
+	StreamHandler    stream.Handler    // handler for streaming responses; used when Stream is true.
+	SkillStore       SkillStore        // skill storage interface.
+	ResponseStore    ResponseStore     // response storage interface (circular buffer with capacity DefaultResponseStoreSize).
+	ToolStore        *tools.Store      // universal tool store.
+	AgentStore       AgentStore        // agent storage interface.
+	RequesterFactory ClientFactory     // HTTP client factory.
+	VectorStore      VectorStore       // RAG vector store if RAG enabled.
+	MaskService      MaskService       // Mask service.
+	WebProcStore     WebProcessorStore // Web processor storage.
+	MCPStorage       MCPStorage        // MCP server configuration storage; nil if not initialized.
+	MCPStatus        MCPStatusTracker  // MCP connection status tracker; nil if not initialized.
+	FlowStore        FlowStore         // flow storage and execution; nil if not initialized.
+}
+
+// ConcreteConfig returns the underlying *config.Config if s.Config is of that type.
+func (s *State) ConcreteConfig() *config.Config {
+	if s == nil || s.Config == nil {
+		return nil
+	}
+	if cfg, ok := s.Config.(*config.Config); ok {
+		return cfg
+	}
+	return nil
+}
+
+// Clone returns a shallow copy of State.
+func (s *State) Clone() *State {
+	if s == nil {
+		return nil
+	}
+	return &State{
+		Config:           s.Config,
+		Root:             s.Root,
+		Printer:          s.Printer,
+		ReadOnly:         s.ReadOnly,
+		ModeServer:       s.ModeServer,
+		Stream:           s.Stream,
+		StreamHandler:    s.StreamHandler,
+		SkillStore:       s.SkillStore,
+		ResponseStore:    s.ResponseStore,
+		ToolStore:        s.ToolStore,
+		AgentStore:       s.AgentStore,
+		RequesterFactory: s.RequesterFactory,
+		VectorStore:      s.VectorStore,
+		MaskService:      s.MaskService,
+		WebProcStore:     s.WebProcStore,
+		MCPStorage:       s.MCPStorage,
+		MCPStatus:        s.MCPStatus,
+		FlowStore:        s.FlowStore,
+	}
 }
 
 // PreprocessorFunc is a function that preprocesses text.
@@ -96,10 +181,14 @@ type ChatCommandInput struct {
 
 // ChatCommandResponse is returned by ChatCommand.Execute.
 type ChatCommandResponse struct {
-	Content string // If not an empty string, it will be passed to the LLM.
-	Stdout  string // If not an empty string, it will be printed to stdout.
-	Exit    bool   // Exit flag.
-	NoLog   bool   // Don't save response to store.
+	Content  string // If not an empty string, it will be passed to the LLM.
+	Stdout   string // If not an empty string, it will be printed to stdout.
+	Exit     bool   // Exit flag.
+	Clear    bool   // Clear the terminal screen.
+	NoLog    bool   // Don't save response to store.
+	Streamed bool   // Response was already streamed via StreamHandler, don't display again.
+	Raw      bool   // If true, Stdout is rendered as raw text (no markdown processing).
+	Language string // Programming language for syntax highlighting (e.g., "go", "python").
 }
 
 // ChatCommand is a slash command available in the chat REPL.
@@ -129,7 +218,10 @@ type AgentHandle interface {
 	// Compact runs history compression via the summarizer and replaces
 	// the history with the compacted version. An optional mode ("soft" or "full")
 	// overrides the configured compact.mode for this invocation.
-	Compact(mode ...string) error
+	Compact(ctx context.Context, mode ...string) error
 	// Reset clears conversation history, keeping only the system prompt.
 	Reset()
+	// TokenUsage returns the actual token usage from the last LLM request:
+	// promptTokens, completionTokens, totalTokens.
+	TokenUsage() (int, int, int)
 }

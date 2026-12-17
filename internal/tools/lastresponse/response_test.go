@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
 	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
 	"github.com/wmentor/go-magnetar/internal/response"
@@ -32,8 +31,7 @@ func newTestTool(t *testing.T) *Tool {
 
 	responseStore := response.New(plugin.DefaultResponseStoreSize)
 	p := printer.GetDefault()
-	clientFactory := requester.NewFactory()
-	return New(cfg, p, clientFactory, responseStore)
+	return New(cfg, p, responseStore)
 }
 
 func parseResult(t *testing.T, result any) tools.Response {

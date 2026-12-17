@@ -1,18 +1,18 @@
 package jira
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/pkg/errors"
 	"golang.org/x/net/html/charset"
 
 	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
+	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
 	"github.com/wmentor/go-magnetar/internal/tools"
 	"github.com/wmentor/go-magnetar/internal/tools/jira/render"
@@ -30,11 +30,11 @@ type JiraIssueCreateParams struct {
 type CreateTool struct {
 	cfg           *config.Config
 	printer       printer.Printer
-	clientFactory requester.ClientFactory
+	clientFactory plugin.ClientFactory
 }
 
 // NewCreateTool creates a new CreateTool instance for jira_issue_create.
-func NewCreateTool(cfg *config.Config, p printer.Printer, clientFactory requester.ClientFactory) *CreateTool {
+func NewCreateTool(cfg *config.Config, p printer.Printer, clientFactory plugin.ClientFactory) *CreateTool {
 	return &CreateTool{
 		cfg:           cfg,
 		printer:       p,
@@ -116,7 +116,7 @@ func (t *CreateTool) CreateIssue(ctx context.Context, params *JiraIssueCreatePar
 
 	apiURL := fmt.Sprintf("%s/rest/api/2/issue", t.cfg.String("jira.base_url"))
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, strings.NewReader(string(bodyBytes)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("jira_issue_create: failed to create request: %w", err)
 	}

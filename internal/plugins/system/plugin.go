@@ -10,6 +10,7 @@ import (
 	"github.com/wmentor/go-magnetar/internal/tools/system/changes"
 	"github.com/wmentor/go-magnetar/internal/tools/system/date"
 	"github.com/wmentor/go-magnetar/internal/tools/system/grep"
+	uuidTool "github.com/wmentor/go-magnetar/internal/tools/system/uuid"
 )
 
 func init() {
@@ -17,42 +18,50 @@ func init() {
 }
 
 type Plugin struct {
-	state   *plugin.State
-	exec    *execTool.Tool
-	ssh     *sshTool.Tool
-	tool    *date.Tool
-	grep    *grep.Tool
-	changes *changes.Tool
+	state    *plugin.State
+	exec     *execTool.Tool
+	ssh      *sshTool.Tool
+	tool     *date.Tool
+	uuidTool *uuidTool.Tool
+	grep     *grep.Tool
+	changes  *changes.Tool
 }
 
 func (p *Plugin) Init(s *plugin.State, hub plugin.Hub) error {
 	p.state = s
+	cfg := s.ConcreteConfig()
 
 	// Register exec tool
-	p.exec = execTool.New(s.Config, s.Printer, s.RequesterFactory, plugin.GetRoot(), s)
-	s.ToolStore.Register(p.exec.Name(), p.exec.Description(), p.exec.Exec, tools.OptionSequential())
+	p.exec = execTool.New(cfg, s.Printer, s)
+	s.ToolStore.Register(p.exec.Name(), p.exec.Description(), p.exec.Exec, tools.OptionSequential(),
+		tools.OptionUseToolKey(true), tools.OptionRateLimit(3))
 
 	// Register ssh tool (only if ssh.enable is true in config)
 	if s.Config.Bool("ssh.enable") {
-		p.ssh = sshTool.New(s.Config, s.Printer, s.RequesterFactory, plugin.GetRoot(), s)
-		s.ToolStore.Register(p.ssh.Name(), p.ssh.Description(), p.ssh.Exec, tools.OptionSequential())
+		p.ssh = sshTool.New(cfg, s.Printer, s)
+		s.ToolStore.Register(p.ssh.Name(), p.ssh.Description(), p.ssh.Exec, tools.OptionSequential(),
+			tools.OptionUseToolKey(true), tools.OptionRateLimit(3))
 	}
 
-	// Register system_date tool
-	p.tool = date.New(s.Config, s.Printer, s.RequesterFactory, plugin.GetRoot(), s)
+	// Register date tool
+	p.tool = date.New(cfg, s.Printer, s)
 	s.ToolStore.Register(p.tool.Name(), p.tool.Description(), p.tool.Exec)
+
+	// Register system_uuid tool
+	p.uuidTool = uuidTool.New(cfg, s.Printer, s)
+	s.ToolStore.Register(p.uuidTool.Name(), p.uuidTool.Description(), p.uuidTool.Exec, tools.OptionRateLimit(10))
 
 	// Register system_grep tool (only if grep or rg is available)
 	if _, err := exec.LookPath("grep"); err == nil {
-		p.grep = grep.New(s.Config, s.Printer, s.RequesterFactory, plugin.GetRoot(), s)
-		s.ToolStore.Register(p.grep.Name(), p.grep.Description(), p.grep.Exec)
+		p.grep = grep.New(cfg, s.Printer, s)
+		s.ToolStore.Register(p.grep.Name(), p.grep.Description(), p.grep.Exec, tools.OptionUseToolKey(true), tools.OptionRateLimit(3))
 	} else if _, err := exec.LookPath("rg"); err == nil {
-		p.grep = grep.New(s.Config, s.Printer, s.RequesterFactory, plugin.GetRoot(), s)
-		s.ToolStore.Register(p.grep.Name(), p.grep.Description(), p.grep.Exec)
+		p.grep = grep.New(cfg, s.Printer, s)
+		s.ToolStore.Register(p.grep.Name(), p.grep.Description(), p.grep.Exec, tools.OptionUseToolKey(true), tools.OptionRateLimit(3))
 	}
 
 	// Register system_local_changes tool
-	p.changes = changes.New(s.Config, s.Printer, s.RequesterFactory, plugin.GetRoot(), s)
+	p.changes = changes.New(cfg, s.Printer, s)
 	s.ToolStore.Register(p.changes.Name(), p.changes.Description(), p.changes.Exec, tools.OptionSequential())
 
 	return nil

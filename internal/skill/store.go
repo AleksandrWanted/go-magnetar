@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,7 +12,6 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
-	"golang.org/x/exp/maps"
 
 	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
@@ -68,9 +68,16 @@ func (st *Store) loadSkill(filename string) {
 		return
 	}
 
-	texts := strings.SplitN(string(data), "---\n", 3)
+	// A skill written on Windows has CRLF line endings and may start with a
+	// UTF-8 BOM. Both break the literal "---\n" split, and the skill then
+	// vanished with only a debug line (#728).
+	content := strings.ReplaceAll(string(data), "\r\n", "\n")
+	content = strings.ReplaceAll(content, "\r", "\n")
+	content = strings.TrimPrefix(content, "\xef\xbb\xbf")
+
+	texts := strings.SplitN(content, "---\n", 3)
 	if len(texts) < 3 {
-		printer.Debug("parse skill %q error: %v", filename, err)
+		printer.Debug("parse skill %q error: invalid frontmatter (expected 3 parts, got %d)", filename, len(texts))
 		return
 	}
 
@@ -103,12 +110,14 @@ func (st *Store) Get(ctx context.Context, skillName string) (*plugin.Skill, erro
 }
 
 func (st *Store) List(ctx context.Context) ([]*plugin.Skill, error) {
-	keys := maps.Keys(st.skills)
+	keys := slices.Collect(maps.Keys(st.skills))
 	sort.Strings(keys)
 	ret := make([]*plugin.Skill, 0, len(keys))
 
 	for _, k := range keys {
-		ret = append(ret, st.skills[k].Clone())
+		if skill := st.skills[k]; skill != nil {
+			ret = append(ret, skill.Clone())
+		}
 	}
 
 	return ret, nil

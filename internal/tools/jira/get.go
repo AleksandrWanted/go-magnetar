@@ -1,6 +1,7 @@
 package jira
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,7 +14,7 @@ import (
 	"golang.org/x/net/html/charset"
 
 	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
+	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
 	"github.com/wmentor/go-magnetar/internal/tools"
 )
@@ -27,13 +28,13 @@ type JiraTaskGetParams struct {
 
 // GetTool provides jira_task_get operation as LLM tool.
 type GetTool struct {
-	cfg           *config.Config
+	cfg           plugin.Config
 	printer       printer.Printer
-	clientFactory requester.ClientFactory
+	clientFactory plugin.ClientFactory
 }
 
 // NewGetTool creates a new GetTool instance for jira_task_get.
-func NewGetTool(cfg *config.Config, p printer.Printer, clientFactory requester.ClientFactory) *GetTool {
+func NewGetTool(cfg *config.Config, p printer.Printer, clientFactory plugin.ClientFactory) *GetTool {
 	return &GetTool{
 		cfg:           cfg,
 		printer:       p,
@@ -175,7 +176,7 @@ func (t *GetTool) FetchIssue(ctx context.Context, params *JiraTaskGetParams) (an
 			return nil, fmt.Errorf("jira_task_get: failed to marshal children request body: %w", err)
 		}
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, childURL, strings.NewReader(string(bodyBytes)))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, childURL, bytes.NewReader(bodyBytes))
 		if err != nil {
 			return nil, fmt.Errorf("jira_task_get: failed to create children request: %w", err)
 		}
@@ -286,14 +287,14 @@ func (t *GetTool) Exec(ctx context.Context, params *JiraTaskGetParams) (any, err
 // JiraTools provides backward compatibility for existing code.
 // Deprecated: Use GetTool, SearchTool, or CreateTool instead.
 type JiraTools struct {
-	cfg           *config.Config
+	cfg           plugin.Config
 	printer       printer.Printer
-	clientFactory requester.ClientFactory
+	clientFactory plugin.ClientFactory
 }
 
 // New creates a new JiraTools instance.
 // Deprecated: Use NewGetTool, NewSearchTool, or NewCreateTool instead.
-func New(cfg *config.Config, p printer.Printer, clientFactory requester.ClientFactory) *JiraTools {
+func New(cfg plugin.Config, p printer.Printer, clientFactory plugin.ClientFactory) *JiraTools {
 	return &JiraTools{
 		cfg:           cfg,
 		printer:       p,

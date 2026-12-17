@@ -41,7 +41,7 @@ func TestReadmeConversion(t *testing.T) {
 		"Index",
 		"Fetch",
 		"Skills",
-		"interactive REPL",
+		"interactive TUI",
 		"multi-turn conversation",
 	}
 

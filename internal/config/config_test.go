@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestSetProfileUpdatesProfileKey(t *testing.T) {
@@ -127,6 +128,75 @@ profiles:
 	}
 }
 
+func TestMap(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	testConfig := `version: "1.0"
+
+my_map:
+  key1: value1
+  key2: value2
+  key3: value3
+
+empty_map: {}
+`
+	if err := os.WriteFile(path, []byte(testConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name      string
+		key       string
+		wantLen   int
+		wantValue map[string]string
+	}{
+		{
+			name:    "existing map",
+			key:     "my_map",
+			wantLen: 3,
+			wantValue: map[string]string{
+				"key1": "value1",
+				"key2": "value2",
+				"key3": "value3",
+			},
+		},
+		{
+			name:      "empty map",
+			key:       "empty_map",
+			wantLen:   0,
+			wantValue: map[string]string{},
+		},
+		{
+			name:      "missing key returns empty map",
+			key:       "nonexistent.key",
+			wantLen:   0,
+			wantValue: map[string]string{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Helper()
+
+			got := cfg.Map(tt.key)
+			if len(got) != tt.wantLen {
+				t.Errorf("Map(%q) returned map with %d entries, want %d", tt.key, len(got), tt.wantLen)
+			}
+			for k, v := range tt.wantValue {
+				if got[k] != v {
+					t.Errorf("Map(%q)[%q] = %q, want %q", tt.key, k, got[k], v)
+				}
+			}
+		})
+	}
+}
+
 func TestDefaultCompactMode(t *testing.T) {
 	t.Parallel()
 
@@ -142,5 +212,40 @@ func TestDefaultCompactMode(t *testing.T) {
 
 	if got := cfg.String("compact.mode"); got != "soft" {
 		t.Errorf("String(\"compact.mode\") = %q, want \"soft\"", got)
+	}
+}
+
+func TestDurationUsesCalcKey(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	testConfig := `version: "1.0"
+profile: work
+
+beep:
+  timeout: 15s
+
+profiles:
+  work:
+    llm:
+      request_timeout: 45s
+`
+	if err := os.WriteFile(path, []byte(testConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := cfg.Duration("beep.timeout"); got != 15*time.Second {
+		t.Errorf("Duration(\"beep.timeout\") = %v, want %v", got, 15*time.Second)
+	}
+	if got := cfg.Duration("beep_timeout"); got != 15*time.Second {
+		t.Errorf("Duration(\"beep_timeout\") = %v, want %v", got, 15*time.Second)
+	}
+	if got := cfg.ProfileParamDuration("llm.request_timeout"); got != 45*time.Second {
+		t.Errorf("ProfileParamDuration(\"llm.request_timeout\") = %v, want %v", got, 45*time.Second)
 	}
 }

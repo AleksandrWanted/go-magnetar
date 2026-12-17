@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/wmentor/go-magnetar/internal/agent/subagent"
+	"github.com/wmentor/go-magnetar/internal/agent"
 	"github.com/wmentor/go-magnetar/internal/plugin"
 )
 
@@ -15,6 +15,7 @@ func init() {
 
 type Plugin struct {
 	state *plugin.State
+	agent *agent.Agent
 }
 
 func (p *Plugin) Init(state *plugin.State, hub plugin.Hub) error {
@@ -25,7 +26,48 @@ func (p *Plugin) Init(state *plugin.State, hub plugin.Hub) error {
 		Help:    "List available subagents or switch by name. Usage: /agent [agent_name] [request]",
 		Execute: p.execute,
 	})
+
+	hub.RegisterChatCommand(plugin.ChatCommand{
+		Name:    "continue",
+		Aliases: []string{},
+		Help:    "Continue conversation with the last used agent. Usage: /continue <message>",
+		Execute: p.continueAgent,
+	})
+
+	if state.AgentStore == nil {
+		return nil
+	}
+
+	for _, agent := range state.AgentStore.List() {
+		if agent == nil || agent.Disable {
+			continue
+		}
+
+		if agent.Name == "generic" {
+			continue
+		}
+
+		hub.RegisterChatCommand(plugin.ChatCommand{
+			Name:    agent.Name,
+			Aliases: []string{},
+			Help:    fmt.Sprintf("Run subagent `%s` (%s)", agent.Name, shortDescription(agent.Description)),
+			Execute: func(ctx context.Context, params *plugin.ChatCommandInput) (*plugin.ChatCommandResponse, error) {
+				return p.execAgent(ctx, agent.Name, params.Args)
+			},
+		})
+	}
+
 	return nil
+}
+
+func shortDescription(description string) string {
+	runes := []rune(description)
+
+	if len(runes) > 61 {
+		description = string(runes[:36]) + "..."
+	}
+
+	return description
 }
 
 func (p *Plugin) execute(ctx context.Context, params *plugin.ChatCommandInput) (*plugin.ChatCommandResponse, error) {
@@ -52,8 +94,12 @@ func (p *Plugin) execute(ctx context.Context, params *plugin.ChatCommandInput) (
 		request = parts[1]
 	}
 
+	return p.execAgent(ctx, agentName, request)
+}
+
+func (p *Plugin) execAgent(ctx context.Context, agentName string, request string) (*plugin.ChatCommandResponse, error) {
 	// Create subagent
-	sa, err := subagent.New(agentName, p.state)
+	sa, err := agent.New(agentName, p.state, nil)
 	if err != nil {
 		return &plugin.ChatCommandResponse{
 			Stdout: fmt.Sprintf("Error creating subagent %q: %v\n", agentName, err),
@@ -61,19 +107,60 @@ func (p *Plugin) execute(ctx context.Context, params *plugin.ChatCommandInput) (
 		}, nil
 	}
 
-	// Execute request if provided
-	var response string
-	if request != "" {
-		response, err = sa.Ask(request)
-		if err != nil {
-			return &plugin.ChatCommandResponse{
-				Stdout: fmt.Sprintf("Error asking subagent %q: %v\n", agentName, err),
-				NoLog:  true,
-			}, nil
-		}
-	} else {
-		response = fmt.Sprintf("Subagent %q initialized. You can now interact with it.\n", agentName)
+	p.state.Printer.SetActivity(agentName)
+	defer p.state.Printer.SetActivity("")
+
+	// Store the subagent instance
+	p.agent = sa
+
+	if strings.TrimSpace(request) == "" {
+		request = "Proceed with your task."
 	}
+
+	response, err := sa.Ask(ctx, request)
+	if err != nil {
+		response = fmt.Sprintf("Error asking subagent %q: %v\n", agentName, err)
+		p.state.ResponseStore.Push(response)
+		return &plugin.ChatCommandResponse{
+			Stdout: response,
+			NoLog:  true,
+		}, nil
+	}
+
+	p.state.ResponseStore.Push(response)
+
+	return &plugin.ChatCommandResponse{
+		Stdout: response,
+		NoLog:  true,
+	}, nil
+}
+
+func (p *Plugin) continueAgent(ctx context.Context, params *plugin.ChatCommandInput) (*plugin.ChatCommandResponse, error) {
+	if p.agent == nil {
+		return &plugin.ChatCommandResponse{
+			Stdout: "Error: no agent available to continue the conversation\n",
+			NoLog:  true,
+		}, nil
+	}
+
+	request := strings.TrimSpace(params.Args)
+	if request == "" {
+		return &plugin.ChatCommandResponse{
+			Stdout: "Error: message is required\n",
+			NoLog:  true,
+		}, nil
+	}
+
+	agentName := p.agent.Name()
+	p.state.Printer.SetActivity(agentName)
+	defer p.state.Printer.SetActivity("")
+
+	response, err := p.agent.Ask(ctx, request)
+	if err != nil {
+		response = fmt.Sprintf("Error continuing conversation: %v\n", err)
+	}
+
+	p.state.ResponseStore.Push(response)
 
 	return &plugin.ChatCommandResponse{
 		Stdout: response,
@@ -93,9 +180,9 @@ func listAgents(agentStore plugin.AgentStore) string {
 			continue
 		}
 		if agent.Description != "" {
-			fmt.Fprintf(&sb, "  * %s - %s\n", agent.Name, agent.Description)
+			fmt.Fprintf(&sb, "  * `%s` - %s\n", agent.Name, agent.Description)
 		} else {
-			fmt.Fprintf(&sb, "  * %s\n", agent.Name)
+			fmt.Fprintf(&sb, "  * `%s`\n", agent.Name)
 		}
 	}
 	return sb.String()

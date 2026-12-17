@@ -24,7 +24,6 @@ func TestAgent_Copy(t *testing.T) {
 				Prompt:         "",
 				AvailableTools: nil,
 				Disable:        false,
-				Subagents:      nil,
 			},
 		},
 		{
@@ -35,7 +34,6 @@ func TestAgent_Copy(t *testing.T) {
 				Prompt:         "You are a helpful assistant.",
 				AvailableTools: []string{"web_search", "file_read", "cve"},
 				Disable:        false,
-				Subagents:      []string{"subagent1", "subagent2"},
 			},
 		},
 		{
@@ -46,7 +44,6 @@ func TestAgent_Copy(t *testing.T) {
 				Prompt:         "You are a helpful assistant.",
 				AvailableTools: []string{},
 				Disable:        false,
-				Subagents:      []string{},
 			},
 		},
 		{
@@ -57,7 +54,13 @@ func TestAgent_Copy(t *testing.T) {
 				Prompt:         "You are disabled.",
 				AvailableTools: []string{},
 				Disable:        true,
-				Subagents:      []string{},
+			},
+		},
+		{
+			name: "agent with temperature",
+			agent: &Agent{
+				Name:        "warm-agent",
+				Temperature: new(0.7),
 			},
 		},
 	}
@@ -98,6 +101,27 @@ func TestAgent_Copy(t *testing.T) {
 				t.Errorf("Copy().Disable = %v, want %v", result.Disable, tt.agent.Disable)
 			}
 
+			// Verify Temperature is deep copied; nil must stay nil
+			if tt.agent.Temperature == nil {
+				if result.Temperature != nil {
+					t.Errorf("Copy().Temperature = %v, want nil", *result.Temperature)
+				}
+			} else {
+				if result.Temperature == nil {
+					t.Fatal("Copy().Temperature = nil, want non-nil")
+				}
+
+				want := *tt.agent.Temperature
+				if *result.Temperature != want {
+					t.Errorf("Copy().Temperature = %v, want %v", *result.Temperature, want)
+				}
+
+				*result.Temperature++
+				if *tt.agent.Temperature != want {
+					t.Errorf("original Temperature = %v after mutating copy, want %v", *tt.agent.Temperature, want)
+				}
+			}
+
 			// Check slices are deeply copied
 			if !slices.Equal(result.AvailableTools, tt.agent.AvailableTools) {
 				t.Errorf("Copy().AvailableTools = %v, want %v", result.AvailableTools, tt.agent.AvailableTools)
@@ -105,13 +129,9 @@ func TestAgent_Copy(t *testing.T) {
 
 			// Verify it's a deep copy by modifying the copy and checking original is unchanged
 			result.AvailableTools = append(result.AvailableTools, "new_tool")
-			result.Subagents = append(result.Subagents, "new_subagent")
 
 			if len(result.AvailableTools) == len(tt.agent.AvailableTools) {
 				t.Errorf("Original AvailableTools was modified, expected deep copy")
-			}
-			if len(result.Subagents) == len(tt.agent.Subagents) {
-				t.Errorf("Original Subagents was modified, expected deep copy")
 			}
 		})
 	}

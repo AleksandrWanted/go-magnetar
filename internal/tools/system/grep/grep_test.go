@@ -2,6 +2,7 @@ package grep
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
 	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
 	"github.com/wmentor/go-magnetar/internal/response"
@@ -41,8 +41,7 @@ func newTestTools(t *testing.T, readOnly bool) (*Tool, *os.Root) {
 
 	// Create a valid printer and request factory for tests
 	p := printer.GetDefault()
-	clientFactory := requester.NewFactory()
-	return New(cfg, p, clientFactory, rootFS, &plugin.State{Config: cfg, ReadOnly: readOnly, ResponseStore: responseStore}), rootFS
+	return New(cfg, p, &plugin.State{Config: cfg, ReadOnly: readOnly, ResponseStore: responseStore, Root: rootFS}), rootFS
 }
 
 func parseResult(t *testing.T, result any) tools.Response {
@@ -220,5 +219,145 @@ func TestSystemGrepInvalidParams(t *testing.T) {
 
 	if result != nil {
 		t.Errorf("Exec() expected nil result for invalid params, got %v", result)
+	}
+}
+
+func TestSystemGrepInvalidRegex(t *testing.T) {
+	t.Parallel()
+
+	ensureRgAvailable(t)
+	g, rootFS := newTestTools(t, false)
+
+	// Create a test file inside rootFS
+	filename := "test.txt"
+	content := "Hello, World!"
+	if err := rootFS.WriteFile(filename, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Invalid regex pattern (unclosed character class)
+	params := &SystemGrepParams{Filename: filename, Pattern: "[invalid"}
+
+	result, err := g.Exec(t.Context(), params)
+	if err != nil {
+		t.Fatalf("Exec() should not return error for invalid regex, got: %v", err)
+	}
+
+	resp := parseResult(t, result)
+
+	if resp.Status != tools.StatusOK {
+		t.Errorf("Exec() status = %q, want %q", resp.Status, tools.StatusOK)
+	}
+
+	// Should contain error message about exit code 2
+	if !strings.Contains(resp.Result, "Error (exit code 2)") {
+		t.Errorf("Exec() result = %q, want to contain 'Error (exit code 2)'", resp.Result)
+	}
+}
+
+func TestSystemGrepFileNotFound(t *testing.T) {
+	t.Parallel()
+
+	ensureRgAvailable(t)
+	g, _ := newTestTools(t, false)
+
+	params := &SystemGrepParams{Filename: "nonexistent_file.txt", Pattern: "test"}
+
+	result, err := g.Exec(t.Context(), params)
+	if err != nil {
+		t.Fatalf("Exec() should not return error for file not found, got: %v", err)
+	}
+
+	resp := parseResult(t, result)
+
+	if resp.Status != tools.StatusOK {
+		t.Errorf("Exec() status = %q, want %q", resp.Status, tools.StatusOK)
+	}
+
+	// Should contain error message about exit code 2
+	if !strings.Contains(resp.Result, "Error (exit code 2)") {
+		t.Errorf("Exec() result = %q, want to contain 'Error (exit code 2)'", resp.Result)
+	}
+}
+
+func TestSystemGrepWithLookahead(t *testing.T) {
+	t.Parallel()
+
+	ensureRgAvailable(t)
+	g, rootFS := newTestTools(t, false)
+
+	// Create a test file inside rootFS
+	filename := "test.txt"
+	content := "func NewService() {}\nfunc Process() {}\ntype MaskService struct{}"
+	if err := rootFS.WriteFile(filename, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Use lookahead pattern (requires --pcre2)
+	params := &SystemGrepParams{Filename: filename, Pattern: `func\s+\w+(?=\(\))`}
+
+	result, err := g.Exec(t.Context(), params)
+	if err != nil {
+		t.Fatalf("Exec() failed: %v", err)
+	}
+
+	resp := parseResult(t, result)
+
+	if resp.Status != tools.StatusOK {
+		t.Errorf("Exec() status = %q, want %q", resp.Status, tools.StatusOK)
+	}
+
+	// Should find both functions
+	if !strings.Contains(resp.Result, "NewService") || !strings.Contains(resp.Result, "Process") {
+		t.Errorf("Exec() result = %q, want to contain 'NewService' and 'Process'", resp.Result)
+	}
+}
+
+func TestSystemGrepEmptyPattern(t *testing.T) {
+	t.Parallel()
+
+	g, rootFS := newTestTools(t, false)
+
+	// Create a test file inside rootFS
+	filename := "test.txt"
+	content := "Hello, World!\nThis is a test file."
+	if err := rootFS.WriteFile(filename, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name     string
+		filename string
+		pattern  string
+	}{
+		{
+			name:     "existing file with empty pattern",
+			filename: filename,
+			pattern:  "",
+		},
+		{
+			name:     "nonexistent file with empty pattern",
+			filename: "nonexistent_file.txt",
+			pattern:  "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			params := &SystemGrepParams{Filename: tt.filename, Pattern: tt.pattern}
+
+			result, err := g.Exec(t.Context(), params)
+			if err == nil {
+				t.Errorf("Exec() expected error, got nil")
+			} else if !errors.Is(err, ErrEmptyPattern) {
+				t.Errorf("Exec() error = %v, want %v", err, ErrEmptyPattern)
+			}
+
+			if result != nil {
+				t.Errorf("Exec() expected nil result for empty pattern, got %v", result)
+			}
+		})
 	}
 }

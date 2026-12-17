@@ -12,8 +12,7 @@ import (
 
 	"github.com/pkg/errors"
 
-	"github.com/wmentor/go-magnetar/internal/config"
-	"github.com/wmentor/go-magnetar/internal/http/requester"
+	"github.com/wmentor/go-magnetar/internal/plugin"
 	"github.com/wmentor/go-magnetar/internal/printer"
 	"github.com/wmentor/go-magnetar/internal/tools"
 )
@@ -29,13 +28,13 @@ type GitLabFileParams struct {
 
 // Tool provides gitlab_file operation as LLM tool.
 type Tool struct {
-	cfg           *config.Config
+	cfg           plugin.Config
 	printer       printer.Printer
-	clientFactory requester.ClientFactory
+	clientFactory plugin.ClientFactory
 }
 
 // New creates a new Tool instance.
-func New(cfg *config.Config, p printer.Printer, clientFactory requester.ClientFactory) *Tool {
+func New(cfg plugin.Config, p printer.Printer, clientFactory plugin.ClientFactory) *Tool {
 	return &Tool{
 		cfg:           cfg,
 		printer:       p,
@@ -76,7 +75,7 @@ func (t *Tool) Exec(ctx context.Context, params *GitLabFileParams) (any, error) 
 
 	// Build API URL
 	apiURL := fmt.Sprintf("%s/api/v4/projects/%s/repository/files/%s?ref=%s",
-		t.cfg.String("gitlab.base_url"), encodedProjectPath, encodedFilePath, branch)
+		t.cfg.String("gitlab.base_url"), encodedProjectPath, encodedFilePath, url.QueryEscape(branch))
 
 	client := t.clientFactory.Get()
 	defer t.clientFactory.Put(client)

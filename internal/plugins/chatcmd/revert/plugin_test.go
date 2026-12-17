@@ -105,6 +105,9 @@ func TestRevertCommand(t *testing.T) {
 			if cmd == nil {
 				t.Fatal("no command registered")
 			}
+			if len(cmd.Aliases) != 0 {
+				t.Errorf("Aliases = %v, want none", cmd.Aliases)
+			}
 
 			response, err := cmd.Execute(context.Background(), &plugin.ChatCommandInput{
 				AgentHandler: &mockAgent{messages: tt.messages},
@@ -139,10 +142,13 @@ func (a *mockAgent) Messages() []openai.ChatCompletionMessage { return a.message
 func (a *mockAgent) SetMessages(msgs []openai.ChatCompletionMessage) {
 	a.messages = msgs
 }
-func (a *mockAgent) Config() *config.Config    { return nil }
-func (a *mockAgent) Compact(_ ...string) error { return nil }
-func (a *mockAgent) Reset()                    {}
-func (a *mockAgent) Reconfigure()              {}
+func (a *mockAgent) Config() *config.Config                         { return nil }
+func (a *mockAgent) Compact(ctx context.Context, _ ...string) error { return nil }
+func (a *mockAgent) Reset()                                         {}
+func (a *mockAgent) Reconfigure()                                   {}
+func (a *mockAgent) TokenUsage() (int, int, int) {
+	return 0, 0, 0
+}
 
 type mockHub struct {
 	lastCommand *plugin.ChatCommand

@@ -6,34 +6,196 @@ go-magnetar provides several built-in chat commands accessible from the interact
 
 | Command | Aliases | Description |
 |---|---|---|
-| `/help` | `/h` | Show the list of available chat commands |
-| `/exit` | `/quit` | End the session and exit the program |
-| `/compact [soft\|full]` | — | Immediately compress conversation history via the summarizer |
-| `/new` | — | Start a new session and clear conversation history |
-| `/stat` | — | Print context statistics: messages, tokens, bytes, LLM model, RAG model, vector size |
-| `/index` | `/i` | Index a file, URL, or directory into RAG knowledge base (use `-r` for directories) |
-| `/idxtab` | — | Index multiple files/URLs from a JSON lines file (one per line, format: `{"source":"path\|url","message":"text"}`) |
-| `/write` | `/w` | Write content to a file |
-| `/copy [index]` | `/c` | Copy an assistant answer to clipboard (default: the last one) |
-| `/revert` | `/r` | Revert to the previous assistant answer and display it again |
-| `/readonly` | — | Toggle read-only mode (blocks all modification operations) |
-| `/fetch` | `/f` | Fetch content from a URL, optionally save to file |
-| `/exec` | `/e` | Execute a shell command, redirect stdout/stderr, print exit code on failure |
-| `/confluence.edit` | — | Edit a Confluence page using Markdown content from a file |
-| `/session.save` | — | Save current conversation session to a file |
-| `/profile` | — | Show current profile or switch to a different profile |
-| `/timing` | — | Toggle execution time display (on\|off) |
-| `/skill` | `/sk` | List available skills or load/activate a skill |
 | `/agent [agent_name] [request]` | — | List available subagents or switch to a named subagent |
+| `/clear` | — | Clear the terminal screen |
+| `/compact [soft\|full]` | — | Immediately compress conversation history via the summarizer |
+| `/confluence.edit` | — | Edit a Confluence page using Markdown content from a file |
+| `/continue <message>` | — | Continue conversation with the last used subagent |
+| `/copy [index]` | `/c` | Copy an assistant answer to clipboard (default: the last one) |
+| `/exec` | — | Execute a shell command, redirect stdout/stderr, print exit code on failure |
+| `/exit` | `/quit` | End the session and exit the program |
+| `/fetch` | `/f` | Fetch content from a URL, optionally save to file |
+| `/help` | `/h` | Show the list of available chat commands |
+| `/hotkeys` | - | Show keyboard shortcuts and special keys information |
+| `/idxtab` | — | Index multiple files/URLs from a JSON lines file (one per line, format: `{"source":"path\|url","message":"text"}`) |
+| `/index` | `/i` | Index a file, URL, or directory into RAG knowledge base (use `-r` for directories) |
+| `/init` | — | Initialize project documentation (AGENTS.md) by analyzing codebase structure |
+| `/new` | — | Start a new chat session |
+| `/profile` | — | Show current profile or switch to a different profile |
+| `/readonly` | — | Toggle read-only mode (blocks all modification operations) |
+| `/revert` | `/r` | Revert to the previous assistant answer and display it again |
+| `/session.save` | — | Save current conversation session to a file |
+| `/skill` | `/sk` | List available skills or load/activate a skill |
+| `/stat` | — | Print context statistics: messages, tokens, bytes, LLM model, RAG model, vector size |
+| `/timing` | — | Toggle execution time display (on\|off) |
+| `/tool` | — | Execute a registered tool directly with JSON parameters |
+| `/tools` | `/t` | List all available tools and their descriptions |
+| `/write` | `/w` | Write content to a file |
+
+## /hotkeys Command
+
+Show keyboard shortcuts and special keys information:
+
+```
+> /hotkeys
+## Keyboard Shortcuts and Special Keys
+
+The following keyboard shortcuts and special keys are supported in the chat REPL:
+
+| Shortcut | Description |
+|----------|-------------|
+| **Ctrl+L** | Clear the screen |
+| **Esc** | Interrupt execution |
+| **↑/↓** | Navigate command history |
+| **Ctrl+^** | Move cursor to start of input line |
+| **Ctrl+E** | Move cursor to end of input line |
+| **Ctrl+C** | Interrupt execution (if applicable) |
+| **Ctrl+D** | Exit (EOF) |
+
+### Details
+
+- **Ctrl+L**: Clears the terminal screen, removing all previous output while preserving the current input line.
+- **Esc**: Immediately interrupts any ongoing execution or LLM response, returning control to the prompt.
+- **↑/↓**: Navigate through your command history. Press **↑** to cycle through previous commands and **↓** to move forward.
+- **Ctrl+^**: Moves the cursor to the beginning of the input line (Ctrl+6 or Ctrl+Shift+6).
+- **Ctrl+E**: Moves the cursor to the end of the input line.
+- **Ctrl+C**: Sends an interrupt signal to terminate the current process. Use this to stop long-running operations.
+- **Ctrl+D**: Sends an EOF (End of File) signal to exit the REPL session. This is equivalent to typing `/exit`.
+```
+
+This command displays all available keyboard shortcuts for interacting with the go-magnetar REPL. These shortcuts help you navigate and control the application without using chat commands.
+
+### Usage
+
+```
+/hotkeys
+```
+
+### Keyboard Shortcuts
+
+| Shortcut | Description |
+|----------|-------------|
+| **Ctrl+L** | Clear the screen (same as `/clear` command) |
+| **Esc** | Interrupt execution (stops long-running operations) |
+| **↑/↓** | Navigate command history (scroll through previously entered commands) |
+| **Ctrl+^** | Move cursor to start of input line |
+| **Ctrl+E** | Move cursor to end of input line |
+| **Ctrl+C** | Interrupt execution (stops long-running operations) |
+| **Ctrl+D** | Exit the program (EOF signal) |
+
+### Examples
+
+Display keyboard shortcuts:
+```
+> /hotkeys
+## Keyboard Shortcuts and Special Keys
+
+The following keyboard shortcuts and special keys are supported in the chat REPL:
+
+| Shortcut | Description |
+|----------|-------------|
+| **Ctrl+L** | Clear the screen |
+| **Esc** | Interrupt execution |
+| **↑/↓** | Navigate command history |
+| **Ctrl+^** | Move cursor to start of input line |
+| **Ctrl+E** | Move cursor to end of input line |
+| **Ctrl+C** | Interrupt execution (if applicable) |
+| **Ctrl+D** | Exit (EOF) |
+
+### Details
+
+- **Ctrl+L**: Clears the terminal screen, removing all previous output while preserving the current input line.
+- **Esc**: Immediately interrupts any ongoing execution or LLM response, returning control to the prompt.
+- **↑/↓**: Navigate through your command history. Press **↑** to cycle through previous commands and **↓** to move forward.
+- **Ctrl+^**: Moves the cursor to the beginning of the input line (Ctrl+6 or Ctrl+Shift+6).
+- **Ctrl+E**: Moves the cursor to the end of the input line.
+- **Ctrl+C**: Sends an interrupt signal to terminate the current process. Use this to stop long-running operations.
+- **Ctrl+D**: Sends an EOF (End of File) signal to exit the REPL session. This is equivalent to typing `/exit`.
+```
+
+### Notes
+
+- `Ctrl+L` and `/clear` both clear the screen but preserve conversation history
+- `Esc` and `Ctrl+C` both interrupt execution; use whichever is more convenient
+- Command history navigation works with all previously entered commands (chat and chat commands)
+- `Ctrl+D` sends an EOF signal to terminate the session gracefully
+- `Ctrl+^` and `Ctrl+E` provide quick cursor navigation within the input field
+
+## Shell Command Direct Execution
+
+If your message starts with a shell command (e.g., `ls`, `git`, `cat`, `grep`), the agent automatically detects it and executes it in your shell without requiring the `/exec` prefix. This allows you to combine the chat interface with your terminal interpreter without switching contexts.
+
+**Examples:**
+```
+> ls -la
+> git status
+> grep pattern file.txt
+> cat config.yml
+```
+
+This feature works seamlessly with the agent's tool calling capabilities, enabling you to:
+- Execute shell commands naturally in your conversation flow
+- Combine shell commands with RAG search and other tools
+- Avoid context switching between chat and terminal
 
 ## /agent Command
 
 Run `/agent` without arguments to list enabled subagents from the agent store.
-Each entry shows the agent name and its description when one is provided.
+Each entry shows the agent name (formatted in backticks) and its description when one is provided.
 Disabled agents are omitted. Listing agents does not make a model request.
+
+```
+> /agent
+Available agents:
+  * `research` - Research assistant
+  * `coding` - Programming assistant
+```
 
 To initialize a named subagent, use `/agent <agent_name>`. Add a request after
 the name to send it to that subagent: `/agent <agent_name> <request>`.
+
+## /continue Command
+
+Continue conversation with the last used subagent:
+
+```
+> /agent research What is Go?
+Go is a statically typed, compiled programming language...
+> /continue Can you explain its concurrency model?
+Go's concurrency model is based on CSP (Communicating Sequential Processes)...
+```
+
+The `/continue` command allows you to resume interaction with the last active subagent without re-specifying the agent name. This is useful when you need to ask follow-up questions or provide additional context to the same subagent.
+
+**Usage:**
+```
+/continue <message>
+```
+
+**Parameters:**
+- `message` — Your message or question for the subagent
+
+**Behavior:**
+- Stores the subagent instance when `/agent` command is executed
+- Preserves conversation context with the selected subagent
+- Allows seamless continuation of dialogue without re-specifying agent name
+- Returns error if no agent is available (no previous `/agent` command was executed)
+
+**Examples:**
+
+Continue with the last subagent:
+```
+> /agent coding How to implement a binary tree in Go?
+// Code example for binary tree implementation...
+> /continue Can you add unit tests for this implementation?
+// Unit tests for binary tree...
+```
+
+Error when no agent is available:
+```
+> /continue What is Go?
+Error: no agent available to continue the conversation
+```
 
 ## /compact Command
 
@@ -67,6 +229,26 @@ compact:
   threshold: 0    # token threshold for automatic compaction (0 = 80% of llm.context)
   save_tail: 6    # trailing messages preserved in soft mode
 ```
+
+## /clear Command
+
+Clear the terminal screen and remove all visible content from the transcript:
+
+```
+> /clear
+```
+
+The command clears the visible output area while preserving the conversation history and context. This is useful for:
+
+- **Cleaning up the workspace**: Remove clutter from the terminal after long conversations
+- **Starting fresh visually**: Clear previous output without losing conversation context
+- **Better readability**: Make room for new content when the screen becomes crowded
+
+You can also use `clear` without the slash prefix, or press `Ctrl+L` to achieve the same result.
+
+**Note:** The command only clears the visual display. The conversation history, indexed documents, and all other state remain intact.
+
+**Memory Management:** The TUI automatically limits the transcript to the last 10,000 blocks to prevent memory issues during long sessions. When this limit is reached, the oldest blocks are automatically removed. Use `/clear` to manually clear the transcript at any time.
 
 ## /fetch Command
 
@@ -234,6 +416,85 @@ If the index is not a non-negative integer, the command prints its usage. If no 
 Nothing to copy: no response found at index 5
 ```
 
+
+## /new Command
+
+Start a new session and clear conversation history:
+
+```
+> /new
+New session started. Context cleared.
+```
+
+
+## Paste Buffer
+
+When pasting text into the chat input (via Ctrl+V or terminal bracketed paste), go-magnetar optimizes the experience based on content size:
+
+**Short text** (≤32 characters, no newlines/tabs):
+- Inserted directly into the input field
+- Behaves like normal typing
+
+**Long or multiline text** (>32 characters OR contains newlines/tabs):
+- A placeholder `[PASTE-N]` is inserted instead (e.g., `[PASTE-1]`, `[PASTE-2]`)
+- The actual content is stored in a buffer
+- Placeholders are automatically replaced with the original content when you press Enter
+
+**Example:**
+```
+> Please review this code:
+[PASTE-1]
+
+# After pressing Enter, [PASTE-1] is replaced with the full pasted content
+```
+
+**Notes:**
+- Multiple pastes in the same input create sequential placeholders: `[PASTE-1]`, `[PASTE-2]`, etc.
+- Placeholders are reset after each message is sent
+- If you manually type `[PASTE-N]` where N exceeds the buffer size, it's left as-is
+- This optimization prevents terminal rendering issues with large pasted content
+
+## Mouse Text Selection
+
+In the interactive TUI mode, you can select text with the mouse and copy it to the clipboard:
+
+1. **Click and drag** with the left mouse button to select text in the transcript area
+2. **Real-time visual highlighting** - the selected text is highlighted in purple **immediately as you drag**
+3. **Release the mouse button** to automatically copy the selected text to the clipboard
+4. **Confirmation message** - a green "✓ Copied to clipboard" notification appears
+5. **Selection disappears** - the purple highlighting is removed after copying
+6. The selected text is copied as plain text (without formatting or colors)
+
+**Features:**
+- Works with single-line and multi-line selections
+- Supports selecting in any direction (left-to-right, right-to-left, top-to-bottom, bottom-to-top)
+- **Real-time visual feedback** - highlighting updates instantly as you move the mouse
+- Automatic confirmation message after successful copy
+- Compatible with scroll wheel navigation
+
+**Example:**
+```
+> What is Go?
+Go is a statically typed, compiled programming language...
+
+# Start selecting with mouse → purple highlighting appears immediately
+# Continue dragging → highlighting updates in real-time
+# Release mouse → text copied to clipboard
+# Green notification: "✓ Copied to clipboard"
+# Highlighting disappears
+# Paste anywhere with Ctrl+V (or Cmd+V on macOS)
+```
+
+**Notes:**
+- Mouse selection only works in the transcript (output) area
+- The purple highlighting provides instant visual feedback during selection
+- The green confirmation message confirms successful copying
+- If the selected text is empty or contains only whitespace, nothing is copied and no notification is shown
+- If clipboard is unavailable, the selection still works but copying may fail silently
+- Selection coordinates are stored in content space, so they remain accurate even when scrolling
+- Selection highlighting updates correctly when scrolling with mouse wheel during active selection
+- Selection is cleared after copying to avoid visual clutter
+
 ## /revert Command
 
 **/revert — the time machine for your conversation**
@@ -267,7 +528,7 @@ Display available profiles and their status:
 ```
 > /profile
 Available profiles:
- *> default
+ * > default
     production
     development
 
@@ -291,6 +552,7 @@ Display or toggle execution time measurement:
 > /timing on
 Execution time measurement enabled.
 — Execution time: 0s
+```
 
 > What is Go?
 Go is a statically typed, compiled programming language designed for simplicity, reliability, and efficiency.
@@ -308,10 +570,8 @@ Execution time measurement disabled.
 The time shown runs from the chat command (if one was called) to the end of the answer, or covers only the chat command when it has no content to send to the model. Only one value is shown per response.
 
 **CLI Flag:**
-The `--enable-timing` flag starts a session with timing on:
 
 ```bash
-go-magnetar --enable-timing
 ```
 
 It only sets the starting value; `/timing off` still turns the display off.
@@ -326,6 +586,76 @@ Timing is displayed after each response as a single line:
 Duration is Go's `time.Duration` text:
 - rounded to the millisecond below 10 seconds (`850ms`, `1.234s`)
 - rounded to the second from 10 seconds up (`12s`, `1m16s`)
+
+## /tool Command
+
+Execute any registered plugin tool directly from the REPL by passing its name and optional JSON parameters:
+
+```
+/tool <tool_name> [json_params]
+```
+
+**Parameters:**
+- `tool_name` — Registered tool name (run `/tools` to list available tools)
+- `json_params` — Optional JSON object matching the tool's parameter schema (defaults to `{}` if omitted)
+
+**Behavior:**
+- Validates that `json_params` is a single valid JSON object (rejects malformed JSON, trailing tokens, and non-object values such as `null`, arrays, strings, or numbers)
+- Resolves the tool from the registered tool store and respects session settings such as `--read-only` (`/readonly`) and sensitive data masking
+- Displays the tool's output directly in the terminal without sending a prompt to the LLM
+- Saves successful tool outputs to the response history so they can be copied with `/copy`
+- Displays clear error messages for missing tools, invalid JSON, schema validation failures, or tool execution errors
+
+**Examples:**
+
+Run a tool that takes no parameters (defaults to `{}`):
+```
+> /tool date
+Mon Nov 28 14:00:00 UTC 2026
+```
+
+Run a tool with JSON parameters:
+```
+> /tool file_read {"filename": "README.md", "start_line": 1, "end_line": 20}
+```
+
+Unknown tool or malformed JSON:
+```
+> /tool unknown_tool {}
+Error: tool "unknown_tool" not found. Use /tools to list available tools.
+
+> /tool file_read {invalid}
+Error: invalid JSON parameters: ...
+```
+
+## /tools Command
+
+Run `/tools` (or alias `/t`) without arguments to list all registered tools with their names and descriptions:
+
+```
+> /tools
+Available tools:
+  * confluence_page_get - Get content of Confluence page by ID
+  * file_read - Read file content
+  * web_search - Search web using DuckDuckGo
+```
+
+Tools are sorted alphabetically by their name for easy discovery.
+
+## /init Command
+
+Initialize project documentation by scanning project structure and generating an `AGENTS.md` file:
+
+```
+> /init
+Initializing project: analyzing structure and generating AGENTS.md...
+```
+
+The command:
+- Checks if `AGENTS.md` or `CLAUDE.md` already exists in the current directory; if found, reports that the project is already initialized.
+- Scans top-level files and directories to detect key build configurations, dependencies, and project conventions (e.g., `go.mod`, `package.json`, `Cargo.toml`, `Makefile`, `Dockerfile`).
+- Invokes the language model to analyze the codebase and write a comprehensive `AGENTS.md` file in the project root.
+
 
 ## Command Syntax
 
@@ -422,4 +752,3 @@ In this mode, text preprocessors are applied but chat commands (e.g., `/readonly
 ## Text Preprocessing
 
 See [docs/preprocessor.md](./preprocessor.md) for a complete reference on text preprocessors and available placeholders.
-

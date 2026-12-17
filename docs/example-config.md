@@ -14,16 +14,8 @@ verbose: true
 # Default profile name
 profile: default
 
-# Include plugin configurations
-include:
-  - plugins/jira.yml
-  - plugins/github.yml
-  - plugins/confluence.yml
-  - plugins/gitlab.yml
-  - plugins/rag.yml
-  - plugins/guard.yml
-  - plugins/ssh.yml
-  - plugins/web.yml
+# Plugin configuration files are automatically loaded from <config_dir>/plugins/*.yml
+# No 'include' directive is required
 
 profiles:
   default:
@@ -91,10 +83,21 @@ github:
   base_url: https://api.github.com
   access_key: YOUR_API_KEY
 
-# Guard agent for exec commands (optional)
+# Proxy settings (optional, applies to all HTTP clients)
+web:
+  proxy:
+    http: http://proxy.example.com:8080
+    https: https://proxy.example.com:8080
+    noproxy: localhost,127.0.0.1,.internal.example.com
+
+# ExecGuard for command security (optional)
 guard:
-  enable: false
-  ask: false
+  exec:
+    "ls *": rw
+    "cat *": rw
+    "grep *": rw
+    "rm *": deny
+    "sudo *": deny
 
 # SSH execution (optional)
 ssh:
@@ -105,6 +108,17 @@ ssh:
   use_ssh_agent: false
   remote_dir: ""
   timeout: 120
+
+# SMTP email sending (optional)
+smtp:
+  enable: false
+  host: smtp.gmail.com
+  port: 587
+  username: your-email@gmail.com
+  password: your-app-password
+  encryption: starttls  # tls, starttls, or none
+  from_name: "Your Name"
+  from_email: your-email@gmail.com
 ```
 
 ### Minimal Configuration
@@ -138,8 +152,9 @@ To use different API keys for development and production:
 ```yaml
 version: "1.0"
 profile: development
-include:
-  - plugins/rag.yml
+
+# Plugin files are automatically loaded from <config_dir>/plugins/*.yml
+# No 'include' directive is required
 
 profiles:
   development:
@@ -154,8 +169,9 @@ profiles:
 ```yaml
 version: "1.0"
 profile: production
-include:
-  - plugins/rag.yml
+
+# Plugin files are automatically loaded from <config_dir>/plugins/*.yml
+# No 'include' directive is required
 
 profiles:
   production:
@@ -218,6 +234,23 @@ confluence:
   enable: true
   base_url: https://your-domain.atlassian.net
   api_key: $env:CONFLUENCE_TOKEN
+
+smtp:
+  enable: true
+  host: smtp.gmail.com
+  port: 587
+  username: $env:SMTP_USERNAME
+  password: $env:SMTP_PASSWORD
+  encryption: starttls
+  from_name: "Your Name"
+  from_email: $env:SMTP_USERNAME
+
+# Web proxy settings (optional, applies to all HTTP clients)
+web:
+  proxy:
+    http: http://proxy.example.com:8080    # HTTP proxy URL
+    https: https://proxy.example.com:8080   # HTTPS proxy URL
+    noproxy: localhost,127.0.0.1,.internal.example.com  # Comma-separated list of hosts to bypass proxy
 ```
 
 ### RAG Configuration Examples

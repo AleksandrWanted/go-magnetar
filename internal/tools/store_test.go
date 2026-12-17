@@ -2,16 +2,27 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/sashabaranov/go-openai"
 	"github.com/stretchr/testify/assert"
 )
 
+// mockMaskService is a mock implementation of MaskService for testing
+type mockMaskService struct{}
+
+func (m *mockMaskService) Process(_ context.Context, input string) string {
+	return input
+}
+
 func TestNewStore(t *testing.T) {
 	t.Parallel()
 
-	store := NewStore()
+	maskService := &mockMaskService{}
+	store := NewStore(maskService)
 	assert.NotNil(t, store)
 	assert.NotNil(t, store.tools)
 	assert.Len(t, store.Tools(), 0)
@@ -20,7 +31,8 @@ func TestNewStore(t *testing.T) {
 func TestStore_Register_Success(t *testing.T) {
 	t.Parallel()
 
-	store := NewStore()
+	maskService := &mockMaskService{}
+	store := NewStore(maskService)
 
 	type TestRequest struct {
 		Name string `json:"name"`
@@ -50,7 +62,8 @@ func TestStore_Register_Success(t *testing.T) {
 func TestStore_Register_DuplicateToolName(t *testing.T) {
 	t.Parallel()
 
-	store := NewStore()
+	maskService := &mockMaskService{}
+	store := NewStore(maskService)
 
 	store.Register(
 		"test_tool",
@@ -80,7 +93,8 @@ func TestStore_Register_DuplicateToolName(t *testing.T) {
 func TestStore_GetTool_Success(t *testing.T) {
 	t.Parallel()
 
-	store := NewStore()
+	maskService := &mockMaskService{}
+	store := NewStore(maskService)
 
 	store.Register(
 		"existing_tool",
@@ -99,7 +113,8 @@ func TestStore_GetTool_Success(t *testing.T) {
 func TestStore_GetTool_NotFound(t *testing.T) {
 	t.Parallel()
 
-	store := NewStore()
+	maskService := &mockMaskService{}
+	store := NewStore(maskService)
 
 	tool, err := store.GetTool("nonexistent_tool")
 	assert.ErrorIs(t, err, ErrToolNotFound)
@@ -109,7 +124,8 @@ func TestStore_GetTool_NotFound(t *testing.T) {
 func TestStore_CloneWith_Success(t *testing.T) {
 	t.Parallel()
 
-	store := NewStore()
+	maskService := &mockMaskService{}
+	store := NewStore(maskService)
 
 	store.Register(
 		"tool1",
@@ -155,7 +171,8 @@ func TestStore_CloneWith_Success(t *testing.T) {
 func TestStore_CloneWith_NotFound(t *testing.T) {
 	t.Parallel()
 
-	store := NewStore()
+	maskService := &mockMaskService{}
+	store := NewStore(maskService)
 
 	store.Register(
 		"tool1",
@@ -181,7 +198,8 @@ func TestStore_CloneWith_NotFound(t *testing.T) {
 func TestStore_CloneWith_EmptyList(t *testing.T) {
 	t.Parallel()
 
-	store := NewStore()
+	maskService := &mockMaskService{}
+	store := NewStore(maskService)
 
 	store.Register(
 		"tool1",
@@ -219,7 +237,8 @@ func TestTool_GetName(t *testing.T) {
 func TestStore_CloneWith_Isolation(t *testing.T) {
 	t.Parallel()
 
-	store := NewStore()
+	maskService := &mockMaskService{}
+	store := NewStore(maskService)
 
 	store.Register(
 		"tool1",
@@ -255,7 +274,8 @@ func TestStore_CloneWith_Isolation(t *testing.T) {
 func TestStore_Tools(t *testing.T) {
 	t.Parallel()
 
-	store := NewStore()
+	maskService := &mockMaskService{}
+	store := NewStore(maskService)
 
 	store.Register(
 		"tool1",
@@ -280,7 +300,8 @@ func TestStore_Tools(t *testing.T) {
 func TestStore_Tools_Concurrent(t *testing.T) {
 	t.Parallel()
 
-	store := NewStore()
+	maskService := &mockMaskService{}
+	store := NewStore(maskService)
 
 	// Register some tools
 	for i := range 10 {
@@ -311,7 +332,8 @@ func TestStore_Tools_Concurrent(t *testing.T) {
 func TestStore_ConcurrentAccess(t *testing.T) {
 	t.Parallel()
 
-	store := NewStore()
+	maskService := &mockMaskService{}
+	store := NewStore(maskService)
 
 	// Concurrent register and read
 	done := make(chan bool, 100)
@@ -341,4 +363,222 @@ func TestStore_ConcurrentAccess(t *testing.T) {
 	}
 
 	assert.Len(t, store.Tools(), 50)
+}
+
+func TestStore_RegisterWithSchema_ValidSchema(t *testing.T) {
+	t.Parallel()
+
+	maskService := &mockMaskService{}
+	store := NewStore(maskService)
+
+	// Define a JSON schema for the tool
+	schema := json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"query": {
+				"type": "string",
+				"description": "Search query"
+			},
+			"limit": {
+				"type": "integer",
+				"description": "Maximum results"
+			}
+		},
+		"required": ["query"]
+	}`)
+
+	store.RegisterWithSchema(
+		"search_tool",
+		"Search for information",
+		schema,
+		func(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+			return map[string]any{
+				"status": "success",
+				"args":   string(rawArgs),
+			}, nil
+		},
+	)
+
+	// Verify tool is registered
+	assert.Len(t, store.Tools(), 1)
+
+	tool, err := store.GetTool("search_tool")
+	assert.NoError(t, err)
+	assert.Equal(t, "search_tool", tool.Name)
+	assert.NotEmpty(t, tool.Definition)
+	assert.NotNil(t, tool.Execute)
+
+	// Verify the tool definition contains the schema
+	toolDef := tool.Definition()
+	assert.Equal(t, "search_tool", toolDef.Function.Name)
+	assert.Equal(t, "Search for information", toolDef.Function.Description)
+	assert.NotNil(t, toolDef.Function.Parameters)
+}
+
+func TestStore_RegisterWithSchema_ExecuteWithRawArgs(t *testing.T) {
+	t.Parallel()
+
+	maskService := &mockMaskService{}
+	store := NewStore(maskService)
+
+	schema := json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"message": {"type": "string"}
+		}
+	}`)
+
+	var receivedArgs json.RawMessage
+
+	store.RegisterWithSchema(
+		"echo_tool",
+		"Echo tool",
+		schema,
+		func(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+			receivedArgs = rawArgs
+			return map[string]any{
+				"echo": string(rawArgs),
+			}, nil
+		},
+	)
+
+	tool, err := store.GetTool("echo_tool")
+	assert.NoError(t, err)
+
+	// Execute the tool with raw JSON arguments
+	inputJSON := `{"message":"hello world"}`
+	result := tool.Execute(context.Background(), []byte(inputJSON))
+
+	// Verify the raw args were passed correctly
+	assert.Equal(t, inputJSON, string(receivedArgs))
+
+	// Verify the result contains the echoed args
+	assert.Contains(t, result, "hello world")
+}
+
+func TestStore_RegisterWithSchema_ErrorHandling(t *testing.T) {
+	t.Parallel()
+
+	maskService := &mockMaskService{}
+	store := NewStore(maskService)
+
+	schema := json.RawMessage(`{"type": "object"}`)
+
+	store.RegisterWithSchema(
+		"error_tool",
+		"Tool that returns errors",
+		schema,
+		func(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+			return nil, fmt.Errorf("something went wrong")
+		},
+	)
+
+	tool, err := store.GetTool("error_tool")
+	assert.NoError(t, err)
+
+	// Execute the tool
+	result := tool.Execute(context.Background(), []byte(`{}`))
+
+	// Verify error is formatted correctly
+	assert.Contains(t, result, "something went wrong")
+	assert.Contains(t, result, "internal_error")
+}
+
+func TestStore_RegisterWithSchema_AppearsInToolsNotMCP(t *testing.T) {
+	t.Parallel()
+
+	maskService := &mockMaskService{}
+	store := NewStore(maskService)
+
+	schema := json.RawMessage(`{"type": "object"}`)
+
+	store.RegisterWithSchema(
+		"llm_only_tool",
+		"Tool for LLM only",
+		schema,
+		func(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+			return "result", nil
+		},
+	)
+
+	// Verify tool appears in Tools() (LLM tools)
+	tools := store.Tools()
+	assert.Len(t, tools, 1)
+	assert.Equal(t, "llm_only_tool", tools[0].Name)
+
+	// Verify tool does NOT appear in OutToolsMCP() (MCP tools)
+	mcpTools := store.OutToolsMCP()
+	assert.Len(t, mcpTools, 0)
+}
+
+func TestStore_RegisterWithSchema_WithToolOptions(t *testing.T) {
+	t.Parallel()
+
+	maskService := &mockMaskService{}
+	store := NewStore(maskService)
+
+	schema := json.RawMessage(`{"type": "object"}`)
+
+	store.RegisterWithSchema(
+		"limited_tool",
+		"Tool with rate limit",
+		schema,
+		func(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+			return "ok", nil
+		},
+		OptionRateLimit(5),
+		OptionSequential(),
+	)
+
+	tool, err := store.GetTool("limited_tool")
+	assert.NoError(t, err)
+	assert.Equal(t, 5, tool.RateLimit)
+	assert.True(t, tool.Sequential)
+}
+
+func TestStore_RegisterWithSchema_WithResponseMasking(t *testing.T) {
+	t.Parallel()
+
+	// Create a mask service that replaces "secret" with "***"
+	maskService := &testMaskService{
+		maskFunc: func(ctx context.Context, input string) string {
+			return strings.ReplaceAll(input, "secret", "***")
+		},
+	}
+	store := NewStore(maskService)
+
+	schema := json.RawMessage(`{"type": "object"}`)
+
+	store.RegisterWithSchema(
+		"mask_tool",
+		"Tool with masking",
+		schema,
+		func(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+			return &Response{
+				Status: StatusOK,
+				Result: "This contains a secret value",
+			}, nil
+		},
+	)
+
+	tool, err := store.GetTool("mask_tool")
+	assert.NoError(t, err)
+
+	result := tool.Execute(context.Background(), []byte(`{}`))
+
+	// Verify the secret was masked
+	assert.Contains(t, result, "***")
+	assert.NotContains(t, result, "secret")
+}
+
+// testMaskService is a configurable mock for MaskService
+type testMaskService struct {
+	maskFunc func(ctx context.Context, input string) string
+}
+
+func (m *testMaskService) Process(ctx context.Context, input string) string {
+	if m.maskFunc != nil {
+		return m.maskFunc(ctx, input)
+	}
+	return input
 }
